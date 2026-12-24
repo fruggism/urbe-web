@@ -3,6 +3,8 @@ import { put, rmSync } from './node/fs.js';
 import { Region, sampleRegion } from './server/region.js';
 import { renderRegionAsync, previewRegion, encodePng, shrink } from './server/render.js';
 import { meshTile } from './server/mesh.js';
+import { renderView, viewOf } from './server/styles.js';
+import { scanRegion } from './server/scan.js';
 import { assets } from './server/assets.js';
 
 const BASE = '/urbe';
@@ -34,6 +36,8 @@ const jobs = {
     const { rgba, heights } = await renderRegionAsync(region(dir, rx, rz), mode);
     return { 512: await png(rgba, 512), 128: await png(shrink(rgba, 512, 4), 128), 32: await png(shrink(rgba, 512, 16), 32), h: new Blob([heights]) };
   },
+  async view({ dir, rx, rz, mode, dim, view }) { const px = await renderView(region(dir, rx, rz), mode, dim, viewOf(view)); return { 512: await png(px, 512), 128: await png(shrink(px, 512, 4), 128), 32: await png(shrink(px, 512, 16), 32), h: new Blob([]) }; },
+  scan({ dir, rx, rz, kind, q }) { return scanRegion(new Region(`${dir}/r.${rx}.${rz}.mca`), kind, q); },
   /** I colori delle texture, per il rilievo in 3D. */
   async relief({ dir, rx, rz, mode }) { const { real } = await renderRegionAsync(region(dir, rx, rz), mode, assets(BASE)); return { t512: await png(real, 512), t128: await png(shrink(real, 512, 4), 128) }; },
   async preview({ dir, rx, rz, mode }) { return png(await previewRegion(sampleRegion(`${dir}/r.${rx}.${rz}.mca`, 4), mode, 4), 32); },

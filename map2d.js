@@ -21,7 +21,13 @@ export class RegionStore {
     }));
     this.flying = 0; this.heights = new Map(); this.onchange?.();
   }
-  url(kind, r, s) { return `/${kind}?${new URLSearchParams({ w: this.world, d: this.dim, x: r.x, z: r.z, m: r.m, ...(s ? { s } : {}) })}`; }
+  url(kind, r, s, v) { return `/${kind}?${new URLSearchParams({ w: this.world, d: this.dim, x: r.x, z: r.z, m: r.m, ...(s ? { s } : {}), ...(v ? { v } : {}) })}`; }
+  /** L'aspetto della mappa: '' (dall'alto), carta, rilievo o y<quota>. Finché non arriva si vede quello di prima. */
+  setView(v) {
+    if (v === this.view) return; const was = this.view || ''; this.view = v; this.gen++; this.flying = 0; this.big = [];
+    for (const r of this.regions.values()) { (r.views ??= {})[was] = r.img; if (was[0] === 'y') delete r.views[was]; r.old = Object.keys(r.img).length ? r.img : r.old; r.img = r.views[v] || {}; r.loading = null; r.failed = false; }
+    this.onchange?.();
+  }
   best(r, s) { return r.img[s] || r.img[512] || r.img[128] || r.img[32] || r.old[512] || r.old[128] || r.old[32] || r.pre; }
   /** wanted: [{ r, s }] dal più urgente. */
   request(wanted) {
@@ -30,10 +36,10 @@ export class RegionStore {
       if (r.img[s] || r.failed || r.loading === s || (s === 'p' && r.seen)) continue;
       if (s === 'p') r.seen = true;
       r.loading = s; this.flying++;
-      const gen = this.gen, im = new Image();
-      const done = (ok) => { if (r.loading === s) r.loading = null; if (s === 'p') { if (ok) r.pre = im; } else if (ok) { r.pre = null; r.img[s] = im; r.old = {}; if (s === 512) this.trim(r); } else r.failed = true; if (gen === this.gen) { this.flying--; this.onchange(); } };
+      const gen = this.gen, im = new Image(), img = r.img;
+      const done = (ok) => { if (r.loading === s && r.img === img) r.loading = null; if (s === 'p') { if (ok) r.pre = im; } else if (ok) { img[s] = im; if (r.img === img) { r.pre = null; r.old = {}; if (s === 512) this.trim(r); } } else if (r.img === img) r.failed = true; if (gen === this.gen) { this.flying--; this.onchange(); } };
       im.onload = () => done(true); im.onerror = () => done(false);
-      const u = this.url('map', r, s);
+      const u = this.url('map', r, s, s === 'p' ? '' : this.view);
       show(im, u).catch(() => done(false));
     }
   }

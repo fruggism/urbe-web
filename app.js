@@ -2,6 +2,8 @@ import { $, api, ask, esc, fmt, badge, guard, ico, icon, job, toast } from './ui
 import { Map2D, RegionStore } from './map2d.js';
 import { EditSection } from './edit.js';
 import { KINDS, TopoSection } from './topo.js';
+import { ToolsSection } from './tools.js';
+import { Points } from './points.js';
 
 for (const e of document.querySelectorAll('[data-i]')) e.insertAdjacentHTML('afterbegin', icon(e.dataset.i));
 $('#world').insertAdjacentHTML('beforeend', icon('updown'));
@@ -11,11 +13,11 @@ const app = { tab: 'explore', mode: '2d', world: null, dim: 'overworld', worlds:
 app.store = new RegionStore(() => app.redraw?.());
 app.map = new Map2D($('#map'), app.store);
 app.redraw = () => { app.map?.draw(); app.view?.draw(); };
-app.edit = new EditSection(app); app.topo = new TopoSection(app);
-app.map.layers.push((g, m) => app.topo.draw(g, m), (g, m) => { if (app.tab === 'edit') app.edit.draw(g, m); });
+app.edit = new EditSection(app); app.topo = new TopoSection(app); app.tools = new ToolsSection(app); app.points = new Points(app);
+app.map.layers.push((g, m) => app.topo.draw(g, m), (g, m) => { if (app.tab === 'edit') app.edit.draw(g, m); if (app.tab === 'tools') app.tools.draw(g, m); }, (g, m) => app.points.draw(g, m));
 
 const busy = (n) => { $('#busy').hidden = !n; $('#busy').textContent = `Disegno la mappa… ${n}`; };
-const coords = (x, z) => { const X = Math.floor(x), Z = Math.floor(z), h = app.store.height(X, Z); $('#coords').textContent = `X ${X}  ${h === null ? '' : `Y ${h}  `}Z ${Z}${app.tab === 'edit' && app.edit.mode === 'chunks' ? `   Chunk ${X >> 4}, ${Z >> 4}` : ''}`; };
+const coords = (x, z) => { const X = Math.floor(x), Z = Math.floor(z), h = app.mode === '2d' && app.store.view?.[0] === 'y' ? null : app.store.height(X, Z); $('#coords').textContent = `X ${X}  ${h === null ? '' : `Y ${h}  `}Z ${Z}${app.tab === 'edit' && app.edit.mode === 'chunks' ? `   Chunk ${X >> 4}, ${Z >> 4}` : ''}`; };
 app.map.pad = () => {
   const p = $('#panel'); if (p.hidden) return innerWidth > 760 ? [0, 64, 0] : [0, 64, 64];
   return innerWidth > 760 ? [$('#side').offsetWidth + 14, 64, 0] : [0, 64, p.offsetHeight + 64];
@@ -27,13 +29,13 @@ app.setMode = async (m) => {
   if (m === app.mode) return;
   if (m === '3d' && !app.view) {
     try { const { View3D } = await import('./view3d.js'); app.view = new View3D($('#view'), $('#over'), app.store); } catch { toast('Il 3D non è disponibile in questo browser (serve WebGL)'); return; }
-    app.view.overlay = (g, v) => app.topo.draw3d(g, v); app.view.onpending = busy; app.view.onmove = () => coords(app.view.t.x, app.view.t.z);
+    app.view.overlay = (g, v) => { app.topo.draw3d(g, v); app.points.draw3d(g, v); }; app.view.onpending = busy; app.view.onmove = () => coords(app.view.t.x, app.view.t.z);
   }
   if (m === '3d' && !app.taught) { app.taught = true; toast('Tasto destro o Maiusc e trascina per ruotare'); }
   app.mode = m; const d3 = m === '3d';
   $('#map').hidden = d3; $('#view').hidden = $('#over').hidden = $('#north').hidden = !d3; app.map.active = !d3; app.view.active = d3;
   if (d3) { app.view.look(app.map.x, app.map.z, app.map.h / app.map.s || 600); if (app.view.stale !== app.store.gen) { app.view.reset(); app.view.stale = app.store.gen; } } else { app.map.x = app.view.t.x; app.map.z = app.view.t.z; app.map.s = Math.min(32, Math.max(0.02, $('#map').clientHeight / app.view.span)); }
-  $('#mode').textContent = d3 ? '2D' : '3D'; $('#mode').title = `Vista ${d3 ? '2D' : '3D'}`;
+  $('#mode').textContent = d3 ? '2D' : '3D'; $('#mode').title = `Vista ${d3 ? '2D' : '3D'}`; layers();
   app.redraw();
 };
 $('#mode').onclick = () => app.setMode(app.mode === '3d' ? '2d' : '3d');
@@ -41,17 +43,25 @@ $('#zin').onclick = () => (app.mode === '3d' ? app.view : app.map).zoom(1.5); $(
 $('#north').onclick = () => { app.view.yaw = 0; app.view.draw(); };
 
 // Dimensione e layer in un solo menu. In Topografia i layer li governa già il pannello.
+// Dall'alto è sempre pronta; gli altri aspetti si disegnano solo scegliendoli.
+const LOOKS = [['', 'globe', 'Reale'], ['carta', 'paper', 'Carta'], ['rilievo', 'relief', 'Rilievo'], ['y', 'slice', 'Quota']];
+app.look = ''; app.cut = 40;
+app.setLook = (k, y = app.cut) => { app.look = k; app.cut = app.dim === 'overworld' ? y : Math.max(0, Math.min(127, y)); app.store.setView(k === 'y' ? `y${app.cut}` : k); };
 const all = Object.keys(KINDS), DIM = { overworld: 'sun', the_nether: 'flame', the_end: 'star' };
 function layers(open) {
-  const m = $('#lay'), h = app.topo.hide, none = h.size === all.length, dims = app.worlds.find((x) => x.id === app.world)?.dimensions || [], names = app.tab !== 'topo';
+  const m = $('#lay'), h = app.topo.hide, none = h.size === all.length, dims = app.worlds.find((x) => x.id === app.world)?.dimensions || [], names = app.tab !== 'topo', flat = app.mode === '2d', look = app.look, [lo, hi] = app.dim === 'overworld' ? [-64, 319] : [0, 127];
   if (open !== undefined) { m.hidden = !open; $('#layers').setAttribute('aria-expanded', open); }
-  $('#layers').hidden = !names && dims.length < 2;
   if (m.hidden) return;
   const row = (k, i, n, on) => `<label class="line">${i}<span class="nm">${n}</span><input type="checkbox" role="switch" data-l="${k}" ${on ? 'checked' : ''}></label>`;
   m.innerHTML = `${dims.length > 1 ? `<div class="tiles" role="group" aria-label="Dimensione">${dims.map((d) => `<button data-v="${d.id}" aria-pressed="${d.id === app.dim}">${icon(DIM[d.id])}${d.label}</button>`).join('')}</div>` : ''}
-    ${names ? `<div class="card">${row('', badge('sign', '#6e6e73'), 'Topografia', !none)}${none ? '' : all.map((k) => row(k, badge(k, KINDS[k][2]), KINDS[k][1], !h.has(k))).join('')}</div>` : ''}`;
+    ${names ? `<div class="card">${row('', badge('sign', '#6e6e73'), 'Topografia', !none)}${none ? '' : all.map((k) => row(k, badge(k, KINDS[k][2]), KINDS[k][1], !h.has(k))).join('')}</div>` : ''}
+    <div class="card">${row('p:spawn', badge('home', '#30a46c'), 'Punti di nascita', app.points.on.has('spawn'))}${row('p:players', badge('person', '#0a84ff'), 'Giocatori', app.points.on.has('players'))}</div>
+    ${flat ? `<div class="tiles four" role="group" aria-label="Aspetto della mappa">${LOOKS.map(([k, i, n]) => `<button data-k="${k}" aria-pressed="${k === look}">${icon(i)}${n}</button>`).join('')}</div>${look === 'y' ? `<div class="row"><input type="range" id="cuty" class="grow" min="${lo}" max="${hi}" value="${app.cut}" aria-label="Quota"><input type="number" id="cutn" min="${lo}" max="${hi}" value="${app.cut}" aria-label="Quota Y"></div><p>Il mondo tagliato alla quota Y: scura la roccia, chiari grotte e interni.</p>` : ''}` : ''}`;
+  for (const b of m.querySelectorAll('[data-k]')) b.onclick = () => { app.setLook(b.dataset.k); layers(); $(`[data-k="${app.look}"]`, m).focus(); };
+  if ($('#cuty')) { $('#cuty').oninput = (e) => { $('#cutn').value = e.target.value; }; $('#cuty').onchange = $('#cutn').onchange = (e) => { app.setLook('y', Math.max(lo, Math.min(hi, Math.round(Number(e.target.value)) || 0))); $('#cuty').value = $('#cutn').value = app.cut; }; }
   for (const b of m.querySelectorAll('[data-v]')) b.onclick = () => guard(b, async () => { await openDim(b.dataset.v); layers(); });
-  for (const b of m.querySelectorAll('input')) b.onchange = () => { const k = b.dataset.l; app.topo.show(k ? [k] : all, b.checked); layers(); ($(`[data-l="${k}"]`, m) || $('[data-l=""]', m)).focus(); };
+  for (const b of m.querySelectorAll('[data-l^="p:"]')) b.onchange = () => guard(null, () => app.points.show(b.dataset.l.slice(2), b.checked));
+  for (const b of m.querySelectorAll('[data-l]:not([data-l^="p:"])')) b.onchange = () => { const k = b.dataset.l; app.topo.show(k ? [k] : all, b.checked); layers(); ($(`[data-l="${k}"]`, m) || $('[data-l=""]', m)).focus(); };
 }
 $('#layers').onclick = () => layers($('#lay').hidden);
 addEventListener('pointerdown', (e) => { if (!$('#lay').hidden && !e.target.closest('#lay,#layers')) layers(false); });
@@ -62,14 +72,15 @@ app.setTab = (t) => {
   if (t === app.tab) return;
   app[app.tab]?.leave?.(); app.tab = t; $('#coords').textContent = '';
   for (const b of $('#tabs').children) b.setAttribute('aria-selected', b.dataset.tab === t);
-  if (t === 'edit') app.setMode('2d');
-  $('#mode').hidden = t === 'edit'; // si copia e si incolla sulla mappa piana
+  const flat = t === 'edit' || t === 'tools'; if (flat) app.setMode('2d');
+  $('#mode').hidden = flat; // si copia, si incolla e si misura sulla mappa piana
   $('#panel').hidden = t === 'explore'; layers(false);
   if (t !== 'explore') guard(null, () => app[t].enter());
   app.redraw();
 };
 for (const b of $('#tabs').children) b.onclick = () => app.world && app.setTab(b.dataset.tab);
-addEventListener('keydown', (e) => { if (!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && (e.target.tagName !== 'BUTTON' || e.key === 'Escape') && app.tab !== 'explore' && !$('dialog[open]')) app[app.tab].key(e); });
+addEventListener('keydown', (e) => { if (!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && (e.target.tagName !== 'BUTTON' || e.key === 'Escape') && app.tab !== 'explore' && !$('dialog[open]')) app[app.tab].key?.(e); });
+app.fitAreaOf = () => areas()[0];
 addEventListener('beforeunload', () => app.topo.flush());
 
 // --------------------------------------------------- ricerca: l'unico «vai a»
@@ -79,7 +90,7 @@ function find() {
   const w = app.worlds.find((x) => x.id === app.world); if (!w) return;
   const t = $('#q').value.trim().toLowerCase(), num = t.match(/^(?:x\s*)?(-?\d+)(?:[\s,;]+(?:y\s*)?(-?\d+))?[\s,;]+(?:z\s*)?(-?\d+)$/), G = areas();
   hits = num ? [{ i: 'fit', n: `X ${num[1]}, Z ${num[3]}`, f: () => go(Number(num[1]), Number(num[3])) }] : [
-    { i: 'home', n: 'Punto di nascita', f: () => go(w.spawn.x, w.spawn.z) }, { i: 'fit', n: 'Area principale', f: () => fitArea(G[0]) },
+    { i: 'home', n: 'Punto di nascita', f: () => go(w.spawn.x, w.spawn.z) }, { i: 'fit', n: 'Area principale', f: () => fitArea(G[0]) }, ...app.points.found(go),
     ...app.topo.here.filter((a) => a.name).sort((a, b) => a.name.localeCompare(b.name, 'it')).map((a) => ({ i: a.kind, c: a.color, n: a.name, f: () => app.topo.open(a) })),
     ...G.slice(1, 40).map((g) => ({ i: 'map', n: `Area a X ${fmt((g.x0 + g.x1 + 1) * 256)}, Z ${fmt((g.z0 + g.z1 + 1) * 256)}`, f: () => fitArea(g) })),
   ].filter((h) => h.n.toLowerCase().includes(t));
@@ -117,14 +128,14 @@ const fitAll = () => fitArea(areas()[0]);
 app.reloadRegions = async (keep = true) => { app.store.set(app.world, app.dim, app.world ? (await api(`regions?${new URLSearchParams({ w: app.world, d: app.dim })}`)).regions : [], keep); if (app.view) { if (app.mode === '3d') { app.view.reset(); app.view.stale = app.store.gen; } } };
 
 async function openDim(dim) {
-  app.dim = dim; const w = app.worlds.find((x) => x.id === app.world);
+  app.dim = dim; if (app.look === 'y') app.setLook('y'); const w = app.worlds.find((x) => x.id === app.world);
   layers();
   await app.reloadRegions(false); fitAll();
   if (app.tab !== 'explore') await app[app.tab].worldChanged();
 }
 async function openWorld(id) {
   await app.topo.flush(); app.world = id; localStorage.urbe = id || ''; $('#world .nm').textContent = app.here?.name || 'Aggiungi un mondo';
-  await app.topo.load(); const w = app.worlds.find((x) => x.id === id);
+  app.points.reset(); await app.topo.load(); const w = app.worlds.find((x) => x.id === id);
   await openDim(w?.dimensions[0]?.id || 'overworld');
 }
 async function refresh(pick) {

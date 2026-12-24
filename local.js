@@ -11,7 +11,7 @@ const ask = (call, args, signal) => new Promise((yes, no) => {
   signal?.addEventListener('abort', () => { engine.postMessage({ drop: id }); no(new DOMException('annullato', 'AbortError')); });
 });
 
-const MINE = /^\/(api\/|map$|heights$|mesh$|textures$)/;
+const MINE = /^\/(api\/|map$|heights$|mesh$|scan$|textures$)/;
 globalThis.fetch = async (what, o = {}) => {
   const u = new URL(typeof what === 'string' ? what : what.url, location.origin); if (u.origin !== location.origin || !MINE.test(u.pathname)) return net(what, o);
   const method = o.method || 'GET', body = o.body instanceof Blob ? o.body : o.body ? JSON.parse(o.body) : null;
@@ -20,7 +20,7 @@ globalThis.fetch = async (what, o = {}) => {
     if (r === null) return new Response(null, { status: 404 });
     if (r instanceof Blob) return new Response(r);
     if (u.pathname === '/api/worlds') for (const w of r.worlds) keys.set(w.id, `urbe-nomi:${w.levelName}@${w.spawn.x},${w.spawn.z}`);
-    if (method === 'POST' && /\/(paste|undo)$/.test(u.pathname) || body?.cut) dirty = true;
+    if (method === 'POST' && /\/(paste|undo|replace|prune)$/.test(u.pathname) || body?.cut) dirty = true;
     if (method === 'POST' && u.pathname === '/api/topo') remember(u.searchParams.get('w'), r.features);
     return Response.json(r);
   } catch (e) { if (e.name === 'AbortError') throw e; return Response.json({ error: e.message }, { status: 400 }); }

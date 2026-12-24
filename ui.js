@@ -12,6 +12,10 @@ const ICONS = {
   columns: 'M5 3h4v18H5zM10 3h4v18h-4zM15 3h4v18h-4z', eye: 'M2.500 12C6 6 18 6 21.500 12 18 18 6 18 2.500 12zM14.500 12a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0z', eyeoff: 'M2.500 12C6 6 18 6 21.500 12 18 18 6 18 2.500 12zM4 4l16 16',
   zona: 'M4 8l7-4 9 5-2 10-11 1z', via: 'M8 3 4 21M16 3l4 18M12 4v3M12 10.500v3M12 17v3', palazzo: 'M5 21V4h9v17M14 9h5v12M3 21h18M8 8h3M8 12h3M8 16h3', luogo: 'M12 21c-4-5-7-8-7-11.500a7 7 0 0 1 14 0C19 13 16 16 12 21zM14.500 9.500a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0z',
 };
+Object.assign(ICONS, {
+  tools: 'M14.500 6.500a4 4 0 0 0 5 5L11 20a2.100 2.100 0 0 1-3-3l8.500-8.500M14.500 6.500 17 4a4.500 4.500 0 0 0-6 5.500M4 4l5 5', ruler: 'M3 16 16 3l5 5L8 21zM7 12l2 2M10 9l3 3M13 6l2 2', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9h.01', broom: 'M20 4 12 12M9 11l4 4-3 6H4l1-6zM7 16l-1 5',
+  right: 'M20 4v6h-6M20 10a8 8 0 1 0 0 5', left: 'M4 4v6h6M4 10a8 8 0 1 1 0 5', mirrorx: 'M12 3v18M9 7 3 17h6zM15 7l6 10h-6z', mirrorz: 'M3 12h18M7 9 17 3v6zM7 15l10 6v-6z', swap: 'M4 8h14l-3-3M20 16H6l3 3', shelf: 'M4 4h16v16H4zM4 12h16M8 8h4M8 16h4', person: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21c0-5 3-7 8-7s8 2 8 7', bed: 'M3 6v13M3 16h18v3M21 16v-4H3M7 9h3v3H7z', chest: 'M4 7h16v12H4zM4 12h16M11 11h2v3h-2z', cage: 'M4 4h16v16H4zM9 4v16M15 4v16M4 9h16M4 15h16', slice: 'M3 12h18M6 8V5h12v3M6 16v3h12v-3', relief: 'M3 19 9 8l4 6 3-4 5 9zM3 5h5', paper: 'M4 5l5-1 6 2 5-1v14l-5 1-6-2-5 1zM8 12l3-2 3 3 3-2',
+});
 ICONS.back = 'm14.500 5-7 7 7 7'; ICONS.pencil = 'm4 20 1-4L16 5l3 3L8 19zM14 7l3 3';
 export const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[n]}"/></svg>`;
 /** Pulsante di sola icona: il nome resta leggibile al passaggio e agli screen reader. */

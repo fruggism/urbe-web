@@ -13,8 +13,9 @@ import path from '../node/path.js';
 import { randomFillSync } from '../node/crypto.js';
 import { Region, inflateSlot } from './region.js';
 import { TAG, readRaw, get, val, num, clone, compound, int, double, list, byte } from './nbt.js';
-import { quickChunk, sectionsOf, entryKey, makeEntry, paletteStyle, emptySection, writeSection, idx, AIR, unpack, blockBits } from './chunk.js';
+import { quickChunk, sectionsOf, entryKey, makeEntry, parseStateKey, paletteStyle, emptySection, writeSection, idx, AIR, unpack, blockBits } from './chunk.js';
 import { MAX_BLOCKS } from './schem.js';
+import { hang } from './turn.js';
 
 const KEEP_UNDO = 10, HELD = 2, READ = 4; // modifiche annullabili; file di regione e pezzi di ritaglio tenuti in memoria
 const breathe = () => new Promise((y) => { setTimeout(y); }); // lascia passare le altre richieste
@@ -109,7 +110,7 @@ function* chunksIn(g, r) {
 export const chunksSize = (world, dim, r) => regionsIn(world, dim, r).reduce((n, g) => n + g.size, 0);
 
 /** I dati compressi dei chunk copiati: un blocco di byte per regione di origine, su file se c'è una cartella. */
-class Store {
+export class Store {
   constructor(dir) { this.dir = dir; this.n = 0; this.size = 0; this.parts = new Map(); if (dir) fs.mkdirSync(dir, { recursive: true }); }
   add(list) {
     const b = Buffer.concat(list); this.size += b.length;
@@ -181,16 +182,16 @@ function moveChunk(root, cx, cz) {
 }
 
 const POS_KEYS = new Set(['block_pos', 'home_pos', 'sleeping_pos', 'hive_pos', 'flower_pos', 'anchor_pos']);
-function moveEntity(e, dx, dz) {
+function moveEntity(e, dx, dz, dy = 0) {
   const p = get(e, 'Pos');
-  if (p) e.v.Pos = list(TAG.Double, [double(p.v[0].v + dx), p.v[1], double(p.v[2].v + dz)]);
+  if (p) e.v.Pos = list(TAG.Double, [double(p.v[0].v + dx), double(p.v[1].v + dy), double(p.v[2].v + dz)]);
   const uuid = new Int32Array(4); randomFillSync(uuid);
   uuid[1] = (uuid[1] & ~0xf000) | 0x4000; uuid[2] = (uuid[2] & 0x3fffffff) | 0x80000000;
   if (get(e, 'UUID')) e.v.UUID = { t: TAG.IntArray, v: uuid };
-  for (const [k, t] of Object.entries(e.v)) if (POS_KEYS.has(k) && t.t === TAG.IntArray && t.v.length === 3) { t.v[0] += dx; t.v[2] += dz; }
-  for (const [k, d] of [['TileX', dx], ['TileZ', dz]]) if (get(e, k)) e.v[k] = int(num(e, k) + d);
+  for (const [k, t] of Object.entries(e.v)) if (POS_KEYS.has(k) && t.t === TAG.IntArray && t.v.length === 3) { t.v[0] += dx; t.v[1] += dy; t.v[2] += dz; }
+  for (const [k, d] of [['TileX', dx], ['TileY', dy], ['TileZ', dz]]) if (get(e, k)) e.v[k] = int(num(e, k) + d);
   delete e.v.Brain; // ricordi con posizioni assolute (letto, lavoro): il gioco li ricrea
-  for (const q of val(e, 'Passengers', [])) moveEntity(q, dx, dz);
+  for (const q of val(e, 'Passengers', [])) moveEntity(q, dx, dz, dy);
 }
 
 export async function pasteChunks(tx, dim, clip, cx, cz, tick) {
@@ -223,7 +224,7 @@ export function copyBlocks(world, dim, b) {
   const w = b.x1 - b.x0 + 1, h = b.y1 - b.y0 + 1, l = b.z1 - b.z0 + 1;
   if (w * h * l > MAX_BLOCKS || w > 32767 || l > 32767) throw new Error('Selezione troppo grande: riduci l’area o l’intervallo di quota');
   const palette = ['minecraft:air'], index = new Map([['minecraft:air', 0]]);
-  const data = new Uint16Array(w * h * l), entities = [];
+  const data = new Uint16Array(w * h * l), entities = [], mobs = [];
   let dataVersion = 0, found = 0;
   const tx = new Transaction(world);
   for (let cz = b.z0 >> 4; cz <= b.z1 >> 4; cz++) for (let cx = b.x0 >> 4; cx <= b.x1 >> 4; cx++) {
@@ -245,18 +246,22 @@ export function copyBlocks(world, dim, b) {
       const x = num(t, 'x'), y = num(t, 'y'), z = num(t, 'z');
       if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && z >= b.z0 && z <= b.z1) entities.push({ x: x - b.x0, y: y - b.y0, z: z - b.z0, tag: clone(t) });
     }
+    for (const e of val(tx.at(dim, cx, cz, 'entities').chunk(cx, cz), 'Entities', [])) if (inBox(e, b)) { const c = clone(e); moveEntity(c, -b.x0, -b.z0, -b.y0); hang(c); mobs.push(c); }
+    for (const k of tx.regions.keys()) { if (tx.regions.size <= 8) break; tx.regions.delete(k); }
   }
   if (!found) throw new Error('Nella selezione non ci sono chunk generati');
-  return { kind: 'blocks', w, h, l, palette, data, entities, origin: [b.x0, b.y0, b.z0], dataVersion };
+  return { kind: 'blocks', w, h, l, palette, data, entities, mobs, origin: [b.x0, b.y0, b.z0], dataVersion };
 }
+const inBox = (e, b) => { const p = val(e, 'Pos'); return p?.length === 3 && p[0].v >= b.x0 && p[0].v < b.x1 + 1 && p[1].v >= b.y0 && p[1].v < b.y1 + 1 && p[2].v >= b.z0 && p[2].v < b.z1 + 1; };
 
 const Y_LIMITS = { overworld: [-64, 319], the_nether: [0, 255], the_end: [0, 255] };
 
-export function pasteBlocks(tx, dim, clip, ox, oy, oz, { skipAir = false } = {}) {
+export function pasteBlocks(tx, dim, clip, ox, oy, oz, { skipAir = false, mobs = true } = {}) {
   const [minY, maxY] = Y_LIMITS[dim];
   if (oy > maxY || oy + clip.h - 1 < minY) throw new Error(`Quota fuori dal mondo (da ${minY} a ${maxY})`);
   const air = clip.palette.map((k) => AIR.has(k));
-  let missing = 0, chunks = 0, blocks = 0;
+  let missing = 0, chunks = 0, blocks = 0, moved = 0; const mobsBy = new Map();
+  if (mobs) for (const m of clip.mobs || []) { const p = val(m, 'Pos'), k = `${Math.floor(ox + p[0].v) >> 4},${Math.floor(oz + p[2].v) >> 4}`; if (!mobsBy.has(k)) mobsBy.set(k, []); mobsBy.get(k).push(m); }
   const beBy = new Map();
   for (const e of clip.entities) { const k = `${(ox + e.x) >> 4},${(oz + e.z) >> 4}`; if (!beBy.has(k)) beBy.set(k, []); beBy.get(k).push(e); }
   for (let cz = oz >> 4; cz <= (oz + clip.l - 1) >> 4; cz++) for (let cx = ox >> 4; cx <= (ox + clip.w - 1) >> 4; cx++) {
@@ -296,6 +301,7 @@ export function pasteBlocks(tx, dim, clip, ox, oy, oz, { skipAir = false } = {})
       writeSection(sec);
       for (const k of Object.keys(tag.v)) if (/Light$|^starlight\./.test(k)) delete tag.v[k];
     }
+    if (mobsBy.has(`${cx},${cz}`)) { moved += addMobs(tx, dim, cx, cz, num(root, 'DataVersion'), mobsBy.get(`${cx},${cz}`), [ox, oy, oz], [minY, maxY]); if (!replaced.size) chunks++; }
     if (!replaced.size) continue;
     const key = (x, y, z) => (y + 2048) * 256 + (z & 15) * 16 + (x & 15);
     const hit = (t) => replaced.has(key(num(t, 'x'), num(t, 'y'), num(t, 'z')));
@@ -316,11 +322,105 @@ export function pasteBlocks(tx, dim, clip, ox, oy, oz, { skipAir = false } = {})
     chunks++;
   }
   if (!chunks) throw new Error(missing ? 'Lì il mondo non è ancora generato: incolla su un’area già esplorata, oppure usa la copia per chunk' : 'Niente da incollare: il ritaglio contiene solo aria');
-  return { chunks, blocks, missing };
+  return { chunks, blocks, missing, mobs: moved };
+}
+function addMobs(tx, dim, cx, cz, dataVersion, mobs, [ox, oy, oz], [minY, maxY]) {
+  const root = tx.at(dim, cx, cz, 'entities').chunk(cx, cz) || compound({ DataVersion: int(dataVersion), Position: { t: TAG.IntArray, v: Int32Array.from([cx, cz]) } });
+  const add = mobs.map(clone).filter((e) => { moveEntity(e, ox, oz, oy); const y = val(e, 'Pos')[1].v; return y >= minY && y <= maxY + 1; });
+  root.v.Entities = list(TAG.Compound, [...val(root, 'Entities', []), ...add]); tx.touch(dim, cx, cz, 'entities').setChunk(cx, cz, root); return add.length;
 }
 
-/** Svuota un parallelepipedo (il «taglia» per blocchi). */
+/** Svuota un parallelepipedo, entità comprese (il «taglia» per blocchi). */
 export function clearBlocks(tx, dim, b) {
   const w = b.x1 - b.x0 + 1, h = b.y1 - b.y0 + 1, l = b.z1 - b.z0 + 1;
+  for (let cz = b.z0 >> 4; cz <= b.z1 >> 4; cz++) for (let cx = b.x0 >> 4; cx <= b.x1 >> 4; cx++) {
+    const root = tx.at(dim, cx, cz, 'entities').chunk(cx, cz), all = val(root, 'Entities', []), rest = all.filter((e) => !inBox(e, b)); if (rest.length === all.length) continue;
+    root.v.Entities = list(TAG.Compound, rest); tx.touch(dim, cx, cz, 'entities').setChunk(cx, cz, root);
+  }
   return pasteBlocks(tx, dim, { w, h, l, palette: ['minecraft:air'], data: new Uint16Array(w * h * l), entities: [] }, b.x0, b.y0, b.z0);
+}
+
+// ------------------------------------------------------- contare e sostituire
+
+const chunksOf = (b) => ({ x0: b.x0 >> 4, z0: b.z0 >> 4, x1: b.x1 >> 4, z1: b.z1 >> 4 });
+/** I blocchi di una sezione che stanno nel volume: fn(indice). */
+function inside(b, cx, cz, sy, fn) {
+  const x0 = Math.max(b.x0 - cx * 16, 0), x1 = Math.min(b.x1 - cx * 16, 15), z0 = Math.max(b.z0 - cz * 16, 0), z1 = Math.min(b.z1 - cz * 16, 15), y0 = Math.max(b.y0 - sy * 16, 0), y1 = Math.min(b.y1 - sy * 16, 15);
+  for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) fn(idx(x, y, z));
+}
+
+/** Che blocchi ci sono nel volume: [[nome, quanti]], dal più frequente. Non ha un limite di grandezza. */
+export async function countBlocks(world, dim, b, tick) {
+  const r = chunksOf(b), regs = regionsIn(world, dim, r), all = new Map(); let done = 0;
+  for (const g of regs) {
+    const reg = new Region(world.regionFile(dim, g.rx, g.rz)), here = [...chunksIn(g, r)].filter(([x, z]) => reg.has(x, z));
+    for (let i = 0; i < here.length; i += 64) {
+      const part = here.slice(i, i + 64), raws = await Promise.all(part.map(([x, z]) => inflateSlot(reg.slot(x, z))));
+      part.forEach(([cx, cz], k) => { for (const s of quickChunk(raws[k]).sections || []) {
+        if (s.y * 16 > b.y1 || s.y * 16 + 15 < b.y0) continue; const n = new Uint32Array(s.names.length), d = s.blocks; inside(b, cx, cz, s.y, (j) => { n[d ? d[j] : 0]++; });
+        n.forEach((v, p) => { if (v) all.set(s.names[p], (all.get(s.names[p]) || 0) + v); });
+      } });
+    }
+    tick?.(++done, regs.length); await breathe();
+  }
+  return [...all].sort((p, q) => q[1] - p[1]);
+}
+
+const KIN = /(?:^|_)(stairs|slab|wall|fence|fence_gate|door|trapdoor|log|stem|wood|hyphae|button|pressure_plate|hanging_sign|sign|leaves|pane|bars|chain|lantern|bed|banner|carpet|candle|ender_chest|chest|shulker_box|skull|head|rail|torch|campfire|shelf)$/;
+const family = (name) => { const k = KIN.exec(name.replace(/^.*:/, ''))?.[1]; return { stem: 'log', hyphae: 'wood' }[k] || k || name; };
+/** Stato del blocco nuovo: fra blocchi della stessa famiglia (scale con scale) resta l'orientamento. */
+export function swapState(key, to) {
+  const a = parseStateKey(key), b = parseStateKey(to); if (Object.keys(b.props).length || family(a.name) !== family(b.name)) return to;
+  const i = key.indexOf('['); return i < 0 ? b.name : b.name + key.slice(i);
+}
+/** Sostituisce un blocco con un altro nel volume, sul posto. from è un nome senza stato. */
+export async function replaceBlocks(tx, dim, b, from, to, tick) {
+  from = parseStateKey(from).name; const target = parseStateKey(to), same = family(from) === family(target.name);
+  if (![from, target.name].every((n) => /^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(n))) throw new Error('Nome di blocco non valido: usa quello di Minecraft, per esempio deepslate');
+  if (from === target.name && !Object.keys(target.props).length) throw new Error('Scegli due blocchi diversi');
+  to = `${target.name}${Object.keys(target.props).length ? to.slice(to.indexOf('[')) : ''}`;
+  const r = chunksOf(b), regs = regionsIn(tx.world, dim, r); let blocks = 0, chunks = 0, done = 0;
+  for (const g of regs) {
+    const here = [...chunksIn(g, r)].filter(([x, z]) => tx.at(dim, x, z).has(x, z));
+    for (let i = 0; i < here.length; i += 64) await Promise.all(here.slice(i, i + 64).map(async ([cx, cz]) => {
+      const raw = await inflateSlot(tx.at(dim, cx, cz).slot(cx, cz)); if (!quickChunk(raw).sections?.some((s) => s.names.includes(from))) return;
+      const root = readRaw(raw).tag, style = paletteStyle(root), hit = new Set(); if (val(root, 'Status') !== 'minecraft:full') return;
+      for (const s of sectionsOf(root)) {
+        if (s.y * 16 > b.y1 || s.y * 16 + 15 < b.y0 || !s.names.includes(from)) continue;
+        const pal = [...s.palette], map = pal.map((e, p) => { if (s.names[p] !== from) return p; pal.push(makeEntry(swapState(entryKey(e), to), style)); return pal.length - 1; }), d = s.blocks || new Uint16Array(4096); let any = false;
+        inside(b, cx, cz, s.y, (j) => { const p = d[j]; if (map[p] === p) return; d[j] = map[p]; any = true; blocks++; hit.add((s.y * 16 + (j >> 8) + 2048) * 256 + (j & 255)); });
+        if (!any) continue; writeSection({ tag: s.tag, palette: pal, blocks: d }); for (const k of Object.keys(s.tag.v)) if (/Light$|^starlight\./.test(k)) delete s.tag.v[k];
+      }
+      if (!hit.size) return; const on = (t) => hit.has((num(t, 'y') + 2048) * 256 + (num(t, 'z') & 15) * 16 + (num(t, 'x') & 15));
+      if (get(root, 'block_entities')) root.v.block_entities = list(TAG.Compound, val(root, 'block_entities').filter((t) => { // il contenuto resta solo fra blocchi dello stesso genere
+        if (!on(t)) return true; if (!same) return false; if (family(from) === 'chest') t.v.id = { t: TAG.String, v: target.name === 'minecraft:trapped_chest' ? target.name : 'minecraft:chest' }; return true;
+      }));
+      for (const k of ['block_ticks', 'fluid_ticks']) if (get(root, k)) root.v[k] = list(TAG.Compound, val(root, k).filter((t) => !on(t)));
+      delete root.v.Heightmaps; delete root.v['starlight.light_version']; root.v.isLightOn = byte(0);
+      await tx.touch(dim, cx, cz).setChunkAsync(cx, cz, root); if (tx.at(dim, cx, cz, 'poi').has(cx, cz)) tx.touch(dim, cx, cz, 'poi').remove(cx, cz); chunks++;
+    }));
+    tick?.(++done, regs.length); await tx.pause();
+  }
+  if (!blocks) throw new Error('In questa selezione quel blocco non c’è');
+  return { blocks, chunks };
+}
+
+// ------------------------------------------------------------------- potatura
+
+/**
+ * Toglie chunk scelti uno per uno. list: [{ x, z, m, bits }] per regione: m è la data del file quando
+ * lo si è esaminato, bits 256 cifre esadecimali (4 chunk per cifra, dal primo).
+ */
+export async function pruneChunks(tx, dim, list, tick) {
+  if (!Array.isArray(list) || !list.length || list.some((g) => !Number.isInteger(g?.x) || !Number.isInteger(g?.z) || !/^[0-9a-f]{256}$/.test(g.bits))) throw new Error('Scelta dei chunk non valida');
+  const now = new Map(tx.world.regions(dim).map((g) => [`${g.rx},${g.rz}`, Math.round(g.mtime)])); let n = 0, done = 0;
+  if (list.some((g) => now.get(`${g.x},${g.z}`) !== Math.round(g.m))) throw new Error('Il mondo è cambiato dopo l’analisi: analizzalo di nuovo');
+  for (const g of list) {
+    for (let i = 0; i < 1024; i++) {
+      if (!(parseInt(g.bits[i >> 2], 16) >> (i & 3) & 1)) continue; const x = g.x * 32 + (i & 31), z = g.z * 32 + (i >> 5);
+      for (const kind of ['region', 'entities', 'poi']) if (tx.at(dim, x, z, kind).has(x, z)) { tx.touch(dim, x, z, kind).remove(x, z); if (kind === 'region') n++; }
+    }
+    tick?.(++done, list.length); await tx.pause();
+  }
+  return { chunks: n };
 }

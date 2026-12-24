@@ -10,7 +10,7 @@ const base = (world) => `/_mappe/${encodeURIComponent(world)}/`, PARTS = [32, 12
 const through = (blob, S) => new Response(blob.stream().pipeThrough(new S('gzip'))).blob();
 
 /** Chiave di un file di regione, o null se è stato modificato qui (quelli non si tengono). */
-export const keyOf = (world, dim, x, z, f) => (f?.origin ? `${base(world)}${dim}/${x}.${z}.${f.size}.${f.origin}` : null);
+export const keyOf = (world, dim, x, z, f, view) => (f?.origin ? `${base(world)}${dim}/${x}.${z}.${f.size}.${f.origin}${view ? `.${view}` : ''}` : null);
 /** Le chiavi pronte di un mondo. */
 export async function known(world) { try { const c = await store, b = base(world); return new Set(((await c?.keys()) || []).map((q) => new URL(q.url).pathname).filter((p) => p.startsWith(b))); } catch { return new Set(); } }
 export async function load(key) {

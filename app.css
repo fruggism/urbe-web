@@ -65,3 +65,8 @@ dialog form,dialog>div{display:flex;flex-direction:column;gap:16px}dialog form.r
 input,.f input,.f textarea{font-size:16px}#hint{top:64px;max-width:calc(100% - 130px)}.status{bottom:calc(var(--sheet,0px) + 76px)}#coords{display:none}#toast{bottom:calc(var(--sheet,0px) + 84px)}button.ico{width:40px;height:40px}button.x{width:30px;height:30px}
 dialog{margin:auto auto 0;width:100%;max-width:none;border-radius:22px 22px 0 0}#ask{margin:auto;border-radius:22px}}
 @media(prefers-reduced-transparency:reduce){:root{--glass:var(--solid)}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.tiles.four{grid-template-columns:repeat(4,1fr)}.tiles.four button{height:62px;font-size:11.5px}#cutn{width:68px}input[type=range]{background:none;padding:0;accent-color:var(--acc)}
+.turns{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.turns button{padding:0}.mini{width:28px;height:28px;border-radius:8px;object-fit:cover;image-rendering:pixelated;flex:none}.card.pad select,select.pick{background:var(--fill);border-radius:9px;height:36px;width:100%;padding:0 8px;color:var(--ink);font-size:14px}
+.seg.wrap{flex-wrap:wrap}.line p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}progress{width:100%;height:6px;accent-color:var(--acc)}
+@media(max-width:1180px) and (min-width:761px){#tabs button{padding:0 10px}#tabs button svg{display:none}}

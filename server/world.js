@@ -45,6 +45,31 @@ export class World {
     };
   }
 
+  /**
+   * Dove si nasce e dove sono i giocatori, com'erano all'ultimo salvataggio. names: UUID -> nome
+   * (nel mondo ci sono solo gli UUID, tranne con Paper).
+   */
+  points(names = new Map()) {
+    let data = null; try { data = get(read(fs.readFileSync(path.join(this.root, 'level.dat'))).tag, 'Data'); } catch { /* manca */ }
+    const dimOf = (v) => { const d = String(v ?? 'overworld').replace(/^minecraft:/, ''); return { 0: 'overworld', '-1': 'the_nether', 1: 'the_end' }[d] || d; };
+    const place = (tag) => { const p = val(tag, 'pos'); return p?.length >= 3 ? { x: Number(p[0]), y: Number(p[1]), z: Number(p[2]), dim: dimOf(val(tag, 'dimension')) } : null; };
+    const spawn = place(get(data, 'spawn')) || (get(data, 'SpawnX') ? { x: num(data, 'SpawnX'), y: num(data, 'SpawnY'), z: num(data, 'SpawnZ'), dim: 'overworld' } : null), players = [];
+    const add = (id, p, seen) => {
+      const at = val(p, 'Pos'); if (!at || at.length < 3) return;
+      players.push({
+        id, name: names.get(id.toLowerCase()) || val(get(p, 'bukkit'), 'lastKnownName') || null, seen, x: Math.floor(at[0].v), y: Math.floor(at[1].v), z: Math.floor(at[2].v), dim: dimOf(val(p, 'Dimension')),
+        bed: place(get(p, 'respawn')) || (get(p, 'SpawnX') ? { x: num(p, 'SpawnX'), y: num(p, 'SpawnY'), z: num(p, 'SpawnZ'), dim: dimOf(val(p, 'SpawnDimension')) } : null),
+      });
+    };
+    for (const dir of [path.join(this.root, 'players', 'data'), path.join(this.root, 'playerdata')]) {
+      let files = []; try { files = fs.readdirSync(dir).filter((f) => /^[0-9a-f-]{36}\.dat$/i.test(f)); } catch { continue; }
+      for (const f of files) try { const p = path.join(dir, f); add(f.slice(0, 36), read(fs.readFileSync(p)).tag, fs.statSync(p).mtimeMs); } catch { /* file rovinato: gli altri si vedono lo stesso */ }
+      if (players.length) break;
+    }
+    if (!players.length && get(data, 'Player')) add('', get(data, 'Player'), 0); // partita in singolo fino alla 1.21
+    return { spawn, players };
+  }
+
   /** Cartella di una dimensione (contiene region/, entities/, poi/). */
   dimDir(dim) {
     const d = DIMENSIONS.find((x) => x.id === dim);

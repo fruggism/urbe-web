@@ -275,6 +275,15 @@ export function quickChunk(raw) {
   return out;
 }
 
+/** Solo alcuni campi alla radice di un chunk decompresso, senza costruire il resto. */
+export function pickTags(raw, keys) {
+  const r = new Reader(raw), out = compound(); if (r.u8() !== TAG.Compound) return out;
+  r.str(); r.each((k, t) => { if (!keys.includes(k)) return false; out.v[k] = r.payload(t); return true; }); return out;
+}
+
+// Ciò che cresce sul terreno: per il rilievo conta il suolo sotto.
+const VEGETATION = /(_leaves|_log|_wood|vine|vines|_vines_plant|bamboo|_sapling|mushroom_block|mushroom_stem|_wart_block|chorus_plant|chorus_flower|fern|bush|short_grass|tall_grass|:grass|_tulip|dandelion|poppy|orchid|allium|bluet|daisy|cornflower|lily_of_the_valley|sunflower|lilac|peony|azalea|petals|sugar_cane|torch|lantern)$/;
+
 /**
  * Per ognuna delle 256 colonne: blocco in superficie, sua Y, Y del fondo
  * (sotto l'acqua) e bioma. mode 'ceiling' guarda sotto un tetto (Nether).
@@ -284,10 +293,11 @@ export const surface = (root, opts) => surfaceOf(sectionsOf(root, { biomes: true
 /**
  * Lo stesso, da sezioni già pronte (sectionsOf o quickChunk). Scende una sezione alla volta e si
  * ferma quando tutte le colonne sono risolte: del sottosuolo non si legge niente (come MinedMap).
+ * maxY guarda solo da quella quota in giù; soil dà anche il suolo sotto la vegetazione (ground, under).
  */
-export function surfaceOf(secs, { mode = 'sky', maxY = Infinity } = {}) {
+export function surfaceOf(secs, { mode = 'sky', maxY = Infinity, soil = false } = {}) {
   const top = new Int16Array(256).fill(NO_DATA), floor = new Int16Array(256).fill(NO_DATA);
-  const block = new Array(256), biome = new Array(256), entry = new Array(256);
+  const block = new Array(256), biome = new Array(256), entry = new Array(256), ground = soil && new Int16Array(256).fill(NO_DATA), under = soil && new Array(256);
   const phase = new Uint8Array(256).fill(mode === 'ceiling' ? 0 : 2); // 0 sopra il tetto, 1 dentro, 2 sotto, 3 finita
   let left = 256;
   for (const sec of secs) {
@@ -295,7 +305,7 @@ export function surfaceOf(secs, { mode = 'sky', maxY = Infinity } = {}) {
     const base = sec.y * 16; if (base > maxY) continue;
     const names = sec.names, blocks = sec.blocks, from = Math.min(15, maxY - base);
     if (!blocks && INVISIBLE.has(names[0])) { for (let c = 0; c < 256; c++) if (phase[c] === 1) phase[c] = 2; continue; }
-    const kind = names.map((n) => (INVISIBLE.has(n) ? 0 : isWaterLike(n) ? 1 : 2));
+    const kind = names.map((n) => (INVISIBLE.has(n) ? 0 : isWaterLike(n) ? 1 : soil && VEGETATION.test(n) ? 3 : 2));
     for (let c = 0; c < 256; c++) {
       let ph = phase[c]; if (ph === 3) continue;
       for (let ly = from; ly >= 0; ly--) {
@@ -303,13 +313,15 @@ export function surfaceOf(secs, { mode = 'sky', maxY = Infinity } = {}) {
         if (ph < 2) { if (ph === 0 ? k : !k) ph++; continue; }
         if (!k) continue;
         if (top[c] === NO_DATA) { top[c] = base + ly; block[c] = names[p]; entry[c] = sec.palette[p]; biome[c] = biomeAt(sec, c & 15, ly, c >> 4); }
-        if (k === 2) { floor[c] = base + ly; ph = 3; left--; break; }
+        if (k === 3) { if (floor[c] === NO_DATA) floor[c] = base + ly; continue; }
+        if (k === 2) { if (floor[c] === NO_DATA) floor[c] = base + ly; if (soil) { ground[c] = base + ly; under[c] = names[p]; } ph = 3; left--; break; }
       }
       phase[c] = ph;
     }
   }
   for (let c = 0; c < 256; c++) if (floor[c] === NO_DATA) floor[c] = top[c];
-  return { top, floor, block, biome, entry };
+  if (soil) for (let c = 0; c < 256; c++) if (ground[c] === NO_DATA) { ground[c] = floor[c]; under[c] = block[c]; }
+  return { top, floor, block, biome, entry, ground, under };
 }
 
 /** Y minima/massima del mondo ricavata da un chunk (yPos e numero di sezioni). */
