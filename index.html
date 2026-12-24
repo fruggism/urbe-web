@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://piston-meta.mojang.com https://piston-data.mojang.com; form-action 'none'; base-uri 'none'">
+<meta name="description" content="Mappa 2D e 3D, copia e incolla e nomi per i tuoi mondi Minecraft Java. Tutto nel browser: i mondi non lasciano il tuo computer.">
+<title>Urbe</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill='%23a8431f' d='M1 15V7l4-3v11zM6 15V1h5v14zM12 15V8h3v7z'/></svg>">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="local.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="stage">
+  <canvas id="map" tabindex="0" aria-label="Mappa del mondo"></canvas>
+  <canvas id="view" hidden></canvas>
+  <canvas id="over" hidden></canvas>
+  <div id="side" class="glass">
+    <button id="world" data-i="globe" aria-haspopup="dialog" title="Cambia o aggiungi un mondo"><span class="nm"></span></button>
+    <div id="search"><label data-i="search"><span class="sr">Cerca un nome o delle coordinate</span><input id="q" placeholder="Cerca un nome o X Z" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="found"></label><ul id="found" role="listbox" hidden></ul></div>
+    <div id="panel" hidden></div>
+  </div>
+  <nav id="tabs" class="glass" role="tablist" aria-label="Sezioni">
+    <button role="tab" data-tab="explore" data-i="map" aria-selected="true">Esplora</button>
+    <button role="tab" data-tab="edit" data-i="copy" aria-selected="false">Copia e incolla</button>
+    <button role="tab" data-tab="topo" data-i="sign" aria-selected="false">Topografia</button>
+  </nav>
+  <div id="hint" class="glass" hidden></div>
+  <div class="ctl a"><div class="stack glass"><button id="layers" data-i="layers" aria-label="Mappa e layer" title="Mappa e layer" aria-expanded="false" aria-controls="lay"></button><button id="mode" title="Vista 3D">3D</button></div><div id="lay" class="glass" role="group" aria-label="Mappa e layer" hidden></div></div>
+  <div class="ctl b"><button id="north" class="glass" data-i="compass" aria-label="Nord in alto" title="Nord in alto" hidden></button><div class="stack glass"><button id="zin" data-i="plus" aria-label="Ingrandisci" title="Ingrandisci"></button><button id="zout" data-i="minus" aria-label="Riduci" title="Riduci"></button></div></div>
+  <div class="status"><span id="coords" class="glass"></span><span id="busy" class="glass" hidden></span></div>
+</main>
+<dialog id="lib" aria-label="Mondi"></dialog><dialog id="ask"></dialog>
+<div id="toast" class="glass" role="status" aria-live="polite"></div>
+</body>
+</html>
