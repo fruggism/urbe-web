@@ -1,4 +1,11 @@
 /* Mappa 2D: una immagine per regione (512×512 blocchi), in tre risoluzioni. */
+/** Mette in im un'immagine della mappa. Senza server (sito/) arriva dal motore nel browser, mai dalla rete. */
+export async function show(im, url) {
+  if (!globalThis.urbeLocal) { im.src = url; return; }
+  const q = await fetch(url); if (!q.ok) throw new Error('mappa');
+  const b = URL.createObjectURL(await q.blob()); im.addEventListener('load', () => URL.revokeObjectURL(b)); im.src = b;
+}
+
 export class RegionStore {
   constructor(onchange) { this.onchange = onchange; this.set(null, null, []); }
   set(world, dim, regions, keep = false) {
@@ -22,8 +29,7 @@ export class RegionStore {
       const done = (ok) => { if (r.loading === s) r.loading = null; if (ok) { r.img[s] = im; r.old = {}; if (s === 512) this.trim(r); } else r.failed = true; if (gen === this.gen) { this.flying--; this.onchange(); } };
       im.onload = () => done(true); im.onerror = () => done(false);
       const u = this.url('map', r, s);
-      if (!globalThis.urbeLocal) im.src = u; // senza server le immagini arrivano dal motore nel browser
-      else fetch(u).then(async (q) => { if (!q.ok) throw 0; const b = URL.createObjectURL(await q.blob()); im.addEventListener('load', () => URL.revokeObjectURL(b)); im.src = b; }).catch(() => done(false));
+      show(im, u).catch(() => done(false));
     }
   }
   trim(r) { this.big = (this.big || []).filter((q) => q !== r); this.big.push(r); if (this.big.length > 60) { const o = this.big.shift(); if (o.img[128] || o.img[32]) delete o.img[512]; } }

@@ -4,6 +4,7 @@
  * spostarti, tasto destro (o Maiusc) per ruotare e inclinare, rotella per lo zoom.
  */
 import * as THREE from './vendor/three.module.js';
+import { show } from './map2d.js';
 THREE.ColorManagement.enabled = false;
 const NO = -32768, SKY = 0xa9c6da, SKIES = { the_nether: 0x2a0d0b, the_end: 0x17121f };
 const NEAR = 5; // richieste mesh contemporanee
@@ -145,7 +146,7 @@ export class View3D {
       const a = new Int16Array(await q.arrayBuffer()); e.h = new Int16Array(129 * 129);
       for (let j = 0; j < 129; j++) for (let i = 0; i < 129; i++) e.h[j * 129 + i] = a[Math.min(511, j * 4) * 512 + Math.min(511, i * 4)];
     }
-    const im = new Image(); im.src = this.store.url('map', e.r, fine ? 't512' : 't128'); await im.decode();
+    const im = new Image(); await show(im, this.store.url('map', e.r, fine ? 't512' : 't128')); await im.decode();
     if (e.dead) return;
     const old = e.mesh, oldTex = e.tex, step = fine ? 1 : 4, n = 128 / step + 1;
     const pos = new Float32Array(n * n * 3), uv = new Float32Array(n * n * 2);
