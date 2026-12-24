@@ -1,4 +1,8 @@
-/* Mappa 2D: una immagine per regione (512×512 blocchi), in tre risoluzioni. */
+/*
+ * Mappa 2D: una immagine per regione (512×512 blocchi), in tre risoluzioni. Per le regioni mai
+ * disegnate arriva prima un'anteprima sommaria (r.pre), così il mondo si vede subito tutto.
+ */
+const AT_ONCE = globalThis.urbeLocal ? 12 : 6; // richieste insieme: con il server, quante ne apre il browser
 /** Mette in im un'immagine della mappa. Senza server (sito/) arriva dal motore nel browser, mai dalla rete. */
 export async function show(im, url) {
   if (!globalThis.urbeLocal) { im.src = url; return; }
@@ -11,22 +15,23 @@ export class RegionStore {
   set(world, dim, regions, keep = false) {
     const old = keep ? this.regions : null;
     this.world = world; this.dim = dim; this.gen = (this.gen || 0) + 1;
-    this.regions = new Map(regions.map(([x, z, m]) => {
+    this.regions = new Map(regions.map(([x, z, m, ready]) => {
       const k = `${x},${z}`, o = old?.get(k);
-      return [k, o && o.m === m ? o : { x, z, m, img: {}, old: o?.img || {} }];
+      return [k, o && o.m === m ? o : { x, z, m, img: {}, old: o?.img || {}, seen: !!(ready || o) }];
     }));
     this.flying = 0; this.heights = new Map(); this.onchange?.();
   }
   url(kind, r, s) { return `/${kind}?${new URLSearchParams({ w: this.world, d: this.dim, x: r.x, z: r.z, m: r.m, ...(s ? { s } : {}) })}`; }
-  best(r, s) { return r.img[s] || r.img[512] || r.img[128] || r.img[32] || r.old[512] || r.old[128] || r.old[32]; }
+  best(r, s) { return r.img[s] || r.img[512] || r.img[128] || r.img[32] || r.old[512] || r.old[128] || r.old[32] || r.pre; }
   /** wanted: [{ r, s }] dal più urgente. */
   request(wanted) {
     for (const { r, s } of wanted) {
-      if (this.flying >= 5) return;
-      if (r.img[s] || r.failed || r.loading === s) continue;
+      if (this.flying >= AT_ONCE) return;
+      if (r.img[s] || r.failed || r.loading === s || (s === 'p' && r.seen)) continue;
+      if (s === 'p') r.seen = true;
       r.loading = s; this.flying++;
       const gen = this.gen, im = new Image();
-      const done = (ok) => { if (r.loading === s) r.loading = null; if (ok) { r.img[s] = im; r.old = {}; if (s === 512) this.trim(r); } else r.failed = true; if (gen === this.gen) { this.flying--; this.onchange(); } };
+      const done = (ok) => { if (r.loading === s) r.loading = null; if (s === 'p') { if (ok) r.pre = im; } else if (ok) { r.pre = null; r.img[s] = im; r.old = {}; if (s === 512) this.trim(r); } else r.failed = true; if (gen === this.gen) { this.flying--; this.onchange(); } };
       im.onload = () => done(true); im.onerror = () => done(false);
       const u = this.url('map', r, s);
       show(im, u).catch(() => done(false));
@@ -124,7 +129,9 @@ export class Map2D {
       else { g.fillStyle = this.col[1]; g.fillRect(a, b, a2 - a, b2 - b); }
       if (!r.img[res] && !r.failed) want.push({ r, s: res, d: Math.hypot((a + a2 - w) / 2, (b + b2 - h) / 2) });
     }
-    want.sort((p, q) => p.d - q.d); this.store.request(want); this.onpending?.(want.length);
+    want.sort((p, q) => p.d - q.d);
+    // Prima tutte le anteprime.
+    this.store.request([...want.filter(({ r }) => !r.seen).map(({ r }) => ({ r, s: 'p' })), ...want]); this.onpending?.(want.length);
     for (const l of this.layers) { g.save(); l(g, this); g.restore(); }
   }
 }

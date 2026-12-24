@@ -92,7 +92,9 @@ export function clone(tag) {
 // Lettura
 // ---------------------------------------------------------------------------
 
-class Reader {
+const FIXED = [0, 1, 2, 4, 8, 4, 8]; // byte dei tipi a misura fissa
+
+export class Reader {
   constructor(bytes) {
     this.b = bytes;
     this.dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -101,9 +103,34 @@ class Reader {
   u8() { return this.b[this.o++]; }
   str() {
     const n = this.dv.getUint16(this.o); this.o += 2;
-    const s = dec.decode(this.b.subarray(this.o, this.o + n)); this.o += n;
+    const b = this.b, o = this.o; this.o += n;
+    if (n > 40) return dec.decode(b.subarray(o, o + n));
+    // Quasi tutte le stringhe sono nomi brevi in ASCII: così si evita il costo fisso di TextDecoder.
+    let s = ''; for (let i = o; i < o + n; i++) { if (b[i] > 127) return dec.decode(b.subarray(o, o + n)); s += String.fromCharCode(b[i]); }
     return s;
   }
+  /** Salta un valore senza costruirlo. */
+  skip(t) {
+    const dv = this.dv;
+    if (t > TAG.End && t <= TAG.Double) { this.o += FIXED[t]; return; }
+    switch (t) {
+      case TAG.ByteArray: this.o += 4 + dv.getInt32(this.o); return;
+      case TAG.String: this.o += 2 + dv.getUint16(this.o); return;
+      case TAG.IntArray: this.o += 4 + dv.getInt32(this.o) * 4; return;
+      case TAG.LongArray: this.o += 4 + dv.getInt32(this.o) * 8; return;
+      case TAG.List: {
+        const et = this.u8(), n = dv.getInt32(this.o); this.o += 4;
+        if (n > 0 && et > TAG.End && et <= TAG.Double) this.o += n * FIXED[et]; else for (let i = 0; i < n; i++) this.skip(et);
+        return;
+      }
+      case TAG.Compound:
+        for (let ct; (ct = this.u8()) !== TAG.End;) { this.o += 2 + dv.getUint16(this.o); this.skip(ct); }
+        return;
+      default: throw new Error(`Tag NBT sconosciuto ${t} all'offset ${this.o}`);
+    }
+  }
+  /** Chiamata per ogni figlio di un compound: fn(nome, tipo) lo legge e restituisce true, oppure viene saltato. */
+  each(fn) { for (let t; (t = this.u8()) !== TAG.End;) { const k = this.str(); if (!fn(k, t)) this.skip(t); } }
   payload(t) {
     const dv = this.dv;
     switch (t) {

@@ -18,14 +18,42 @@ const SECTOR = 4096;
 export const regionName = (rx, rz) => `r.${rx}.${rz}.mca`;
 export const localIndex = (cx, cz) => (cx & 31) + (cz & 31) * 32;
 
+const ROOM = { chunkSize: 1 << 17 }; // un chunk decompresso ci sta quasi sempre in un colpo solo
 function inflate(compression, raw) {
   switch (compression) {
-    case 1: return zlib.gunzipSync(raw);
-    case 2: return zlib.inflateSync(raw);
+    case 1: return zlib.gunzipSync(raw, ROOM);
+    case 2: return zlib.inflateSync(raw, ROOM);
     case 3: return raw;
     case 4: throw new Error('Chunk compresso con LZ4: non supportato (usa la compressione zlib del server)');
     default: throw new Error(`Compressione chunk sconosciuta: ${compression}`);
   }
+}
+
+/** Decompressione fuori dal thread (in Node) o con quella nativa del browser. */
+export const inflateSlot = (s) => (s.compression !== 2 ? Promise.resolve().then(() => inflate(s.compression, s.data))
+  : new Promise((yes, no) => { zlib.inflate(s.data, ROOM, (e, b) => (e ? no(e) : yes(b))); }));
+const deflate = (b) => new Promise((yes, no) => { zlib.deflate(b, { level: 6 }, (e, d) => (e ? no(e) : yes(d))); });
+
+/**
+ * Un assaggio della regione senza leggere tutto il file: quali chunk esistono (present) e i dati di
+ * uno ogni step×step (picks: { i, slot }).
+ */
+export function sampleRegion(file, step) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const read = (at, n) => { const b = Buffer.alloc(n); return fs.readSync(fd, b, 0, n, at) === n ? b : null; };
+    const head = read(0, 8192), present = new Uint8Array(1024), picks = []; if (!head) return { present, picks };
+    for (let i = 0; i < 1024; i++) present[i] = head.readUInt32BE(i * 4) >>> 8 ? 1 : 0;
+    for (let z = 0; z < 32; z += step) for (let x = 0; x < 32; x += step) {
+      for (let k = 0; k < step * step; k++) {
+        const i = (z + Math.floor(k / step)) * 32 + x + (k % step); if (!present[i]) continue;
+        const at = (head.readUInt32BE(i * 4) >>> 8) * SECTOR, h = read(at, 5), n = h ? h.readUInt32BE(0) - 1 : 0;
+        const data = n > 0 && n < 255 * SECTOR && h[4] < 4 ? read(at + 5, n) : null; if (!data) continue; // .mcc o danneggiato: il prossimo
+        picks.push({ i, slot: { compression: h[4], data } }); break;
+      }
+    }
+    return { present, picks };
+  } finally { fs.closeSync(fd); }
 }
 
 export class Region {
@@ -60,7 +88,7 @@ export class Region {
         try { data = fs.readFileSync(path.join(this.dir, `c.${cx}.${cz}.mcc`)); } catch { continue; }
       } else {
         if (len <= 1 || start + 4 + len > bytes.length) continue;
-        data = Buffer.from(bytes.subarray(start + 5, start + 4 + len));
+        data = bytes.subarray(start + 5, start + 4 + len);
       }
       this.slots[i] = { compression, data, time };
     }
@@ -94,6 +122,9 @@ export class Region {
       time: Math.floor(Date.now() / 1000),
     };
   }
+
+  /** Come setChunk, comprimendo in parallelo. */
+  async setChunkAsync(cx, cz, tag) { this.slots[localIndex(cx, cz)] = { compression: 2, data: await deflate(writeRaw(tag, '')), time: Math.floor(Date.now() / 1000) }; }
 
   remove(cx, cz) { this.slots[localIndex(cx, cz)] = null; }
 

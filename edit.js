@@ -1,5 +1,5 @@
 /* Sezione 2: copia, taglia e incolla fra mondi; schematic. */
-import { $, api, ask, esc, fmt, guard, hint, ico, icon, toast } from './ui.js';
+import { $, api, ask, esc, fmt, guard, hint, ico, icon, job, toast } from './ui.js';
 
 export class EditSection {
   constructor(app) { this.app = app; this.mode = 'chunks'; this.sel = null; this.y = [-64, 319]; this.clip = null; this.skipAir = true; }
@@ -93,11 +93,11 @@ export class EditSection {
     on('air', (e) => { this.skipAir = e.checked; }, 'onchange');
     on('ground', (b) => guard(b, async () => { const h = await this.app.store.heightWait(this.pasting.x + (c.w >> 1), this.pasting.z + (c.l >> 1)); if (h === null) throw new Error('Lì il terreno non è generato'); this.pasting.y = h + 1; this.render(); }));
     on('ok', (b) => guard(b, async () => {
-      const r = await api('paste', { w: this.app.world, d: this.app.dim, at: { x: this.pasting.x, y: this.pasting.y, z: this.pasting.z }, skipAir: this.skipAir });
+      const r = await job('paste', { w: this.app.world, d: this.app.dim, at: { x: this.pasting.x, y: this.pasting.y, z: this.pasting.z }, skipAir: this.skipAir }, hint).finally(() => hint(''));
       this.pasting = null; this.sel = null; await this.changed();
       toast(`Incollato in ${fmt(r.chunks)} chunk.${r.missing ? ` ${fmt(r.missing)} chunk non generati sono stati saltati.` : ''}${r.olderVersion ? ' Il ritaglio è di una versione precedente: controlla i blocchi in gioco.' : ''}`);
     }));
-    on('undo', (b) => guard(b, async () => { const r = await api('undo', { w: this.app.world }); await this.changed(); toast(`Annullato: ${r.undone}`); }));
+    on('undo', (b) => guard(b, async () => { const r = await job('undo', { w: this.app.world }); await this.changed(); toast(`Annullato: ${r.undone}`); }));
     on('load', () => $('#file').click());
     on('file', (e) => guard(null, async () => { const f = e.files[0]; if (!f) return; this.clip = (await api(`schem?name=${encodeURIComponent(f.name.replace(/\.schem(atic)?$/, ''))}`, f)).clip; this.thumb = null; this.pasting = { set: false, y: 64 }; this.setTool(); this.render(); }), 'onchange');
     on('save', (b) => { if (globalThis.urbeLocal) guard(b, () => urbeLocal.schem()); else location.href = '/clip.schem'; });
@@ -107,7 +107,7 @@ export class EditSection {
     const chunks = this.mode === 'chunks', sel = chunks ? this.sel : { ...this.sel, y0: this.y[0], y1: this.y[1] };
     if (cut && !await ask('Tagliare la selezione?', chunks ? 'I chunk finiscono negli appunti e vengono tolti da questo mondo. Minecraft li rigenererà come terreno nuovo quando ci tornerai. Puoi annullare.' : 'I blocchi finiscono negli appunti e al loro posto resta aria. Puoi annullare.', 'Taglia')) return;
     await guard(btn, async () => {
-      this.snapshot(); this.clip = (await api('copy', { w: this.app.world, d: this.app.dim, mode: this.mode, sel, cut })).clip;
+      this.snapshot(); this.clip = (await job('copy', { w: this.app.world, d: this.app.dim, mode: this.mode, sel, cut }, hint).finally(() => hint(''))).clip;
       if (cut) { this.sel = null; await this.changed(); } else this.render();
       toast(cut ? 'Tagliato: è negli appunti.' : 'Copiato. Puoi cambiare mondo e incollare.');
     });

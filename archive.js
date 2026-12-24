@@ -4,7 +4,7 @@ const view = async (b) => new DataView(await b.arrayBuffer());
 const str = (v, o, n) => dec.decode(new Uint8Array(v.buffer, v.byteOffset + o, n));
 const big = (v, o) => Number(v.getBigUint64(o, true));
 
-/** [percorso, { blob, size, mtimeMs, z }]: i dati restano nell'archivio finché non servono. */
+/** [percorso, { blob, size, mtimeMs, z, tag }]: tag distingue due versioni dello stesso file (CRC o data); i dati restano nell'archivio finché non servono. */
 export async function openZip(file, tick) {
   const base = Math.max(0, file.size - 65600), t = await view(file.slice(base)); let e = t.byteLength - 22;
   while (e >= 0 && t.getUint32(e, true) !== 0x06054b50) e--;
@@ -16,17 +16,17 @@ export async function openZip(file, tick) {
   const d = await view(file.slice(at, at + size)), out = [];
   for (let o = 0, i = 0; i < n && o + 46 <= d.byteLength; i++) {
     if (d.getUint32(o, true) !== 0x02014b50) throw new Error('Archivio danneggiato');
-    const flags = d.getUint16(o + 8, true), method = d.getUint16(o + 10, true), ln = d.getUint16(o + 28, true), lx = d.getUint16(o + 30, true), lc = d.getUint16(o + 32, true);
+    const tag = `c${d.getUint32(o + 16, true)}`, flags = d.getUint16(o + 8, true), method = d.getUint16(o + 10, true), ln = d.getUint16(o + 28, true), lx = d.getUint16(o + 30, true), lc = d.getUint16(o + 32, true);
     let cs = d.getUint32(o + 20, true), us = d.getUint32(o + 24, true), lh = d.getUint32(o + 42, true); const name = str(d, o + 46, ln).replace(/\\/g, '/');
     for (let x = o + 46 + ln, end = x + lx; x + 4 <= end;) { const id = d.getUint16(x, true), len = d.getUint16(x + 2, true); if (id === 1) { let k = x + 4; if (us === 0xffffffff) { us = big(d, k); k += 8; } if (cs === 0xffffffff) { cs = big(d, k); k += 8; } if (lh === 0xffffffff) lh = big(d, k); } x += 4 + len; }
     o += 46 + ln + lx + lc;
     if (name.endsWith('/')) continue;
     if (flags & 1) throw new Error('Archivio protetto da password: aprilo prima sul computer');
     if (method !== 0 && method !== 8) throw new Error('Archivio compresso in un modo non supportato: usa uno .zip normale');
-    out.push([name, { lh, cs, size: us, z: method === 8, mtimeMs: 1 }]);
+    out.push([name, { lh, cs, size: us, z: method === 8, mtimeMs: 1, tag }]);
   }
   let i = 0; const next = async () => { while (i < out.length) { const f = out[i++][1], h = await view(file.slice(f.lh, f.lh + 30)), a = f.lh + 30 + h.getUint16(26, true) + h.getUint16(28, true); f.blob = file.slice(a, a + f.cs); if (i % 200 === 0) tick?.(i, out.length); } };
-  await Promise.all(Array.from({ length: 8 }, next));
+  await Promise.all(Array.from({ length: 32 }, next));
   return out;
 }
 
@@ -39,7 +39,7 @@ export async function openTar(file, gz) {
     const size = v.getUint8(124) & 128 ? Number(v.getBigUint64(128)) : parseInt(s(124, 12).trim() || '0', 8), type = String.fromCharCode(v.getUint8(156)), body = file.slice(o + 512, o + 512 + size);
     if (type === 'L') long = (await body.text()).replace(/\0.*$/s, '');
     else if (type === 'x') { const t = await body.text(); long = /\d+ path=(.*)\n/.exec(t)?.[1] ?? long; }
-    else { if (type === '0' || type === '\0') { const pre = s(345, 155); out.push([(long ?? (pre ? `${pre}/` : '') + s(0, 100)).replace(/^\.\//, ''), { blob: body, size, mtimeMs: 1 }]); } long = null; }
+    else { if (type === '0' || type === '\0') { const pre = s(345, 155); out.push([(long ?? (pre ? `${pre}/` : '') + s(0, 100)).replace(/^\.\//, ''), { blob: body, size, mtimeMs: 1, tag: `t${s(136, 12).trim()}` }]); } long = null; }
     o += 512 + Math.ceil(size / 512) * 512;
   }
   return out;

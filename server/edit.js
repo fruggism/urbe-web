@@ -1,20 +1,23 @@
+import { Buffer } from '../node/buffer.js';
 /*
  * Copia, taglia e incolla.
  *   - per chunk: colonne intere, con entità, tick e contenuto dei contenitori;
  *   - per blocchi: un parallelepipedo, cioè uno schematic.
  * Ogni modifica passa da una Transaction: prima di scrivere salva i file
  * toccati, così si può annullare; se la scrittura fallisce, li ripristina.
+ * I chunk interi non hanno un limite di numero: si lavora una regione alla volta, in memoria ne
+ * restano poche e fra l'una e l'altra Urbe continua a rispondere.
  */
 import fs from '../node/fs.js';
 import path from '../node/path.js';
 import { randomFillSync } from '../node/crypto.js';
-import { Region } from './region.js';
-import { TAG, get, val, num, clone, compound, int, double, list, byte } from './nbt.js';
-import { sectionsOf, entryKey, makeEntry, paletteStyle, emptySection, writeSection, idx, AIR, unpack, blockBits } from './chunk.js';
+import { Region, inflateSlot } from './region.js';
+import { TAG, readRaw, get, val, num, clone, compound, int, double, list, byte } from './nbt.js';
+import { quickChunk, sectionsOf, entryKey, makeEntry, paletteStyle, emptySection, writeSection, idx, AIR, unpack, blockBits } from './chunk.js';
 import { MAX_BLOCKS } from './schem.js';
 
-export const MAX_CHUNKS = 4096;
-const KEEP_UNDO = 10;
+const KEEP_UNDO = 10, HELD = 2, READ = 4; // modifiche annullabili; file di regione e pezzi di ritaglio tenuti in memoria
+const breathe = () => new Promise((y) => { setTimeout(y); }); // lascia passare le altre richieste
 
 export class Transaction {
   constructor(world, undoDir, label) { this.world = world; this.undoDir = undoDir; this.label = label; this.regions = new Map(); }
@@ -25,29 +28,49 @@ export class Transaction {
   }
   at(dim, cx, cz, kind) { return this.region(dim, cx >> 5, cz >> 5, kind).region; }
   touch(dim, cx, cz, kind) { const r = this.region(dim, cx >> 5, cz >> 5, kind); r.dirty = true; return r.region; }
-  commit() {
+  /** Scrive le regioni modificate, dopo aver salvato gli originali per l'annullamento, e svuota la memoria. */
+  flush(done = true) {
     const dirty = [...this.regions.entries()].filter(([, r]) => r.dirty);
-    if (!dirty.length) return null;
-    const id = String(Date.now());
-    const dir = path.join(this.undoDir, id);
+    if (dirty.length && !this.id) { this.id = String(Math.max(Date.now(), Number(undoList(this.undoDir)[0]?.id || 0) + 1)); this.files = new Map(); }
+    if (!this.id) { if (!done) this.regions.clear(); return; }
+    const dir = path.join(this.undoDir, this.id);
     fs.mkdirSync(dir, { recursive: true });
-    const files = dirty.map(([file, r], i) => {
-      const existed = fs.existsSync(file);
+    for (const [file, r] of dirty) {
+      if (this.files.has(file)) continue; // già salvato com'era all'inizio
+      const i = this.files.size, existed = fs.existsSync(file);
       if (existed) fs.copyFileSync(file, path.join(dir, `${i}.mca`), fs.constants.COPYFILE_FICLONE);
       // I chunk oltre 1 MB stanno in file .mcc separati: vanno salvati anche loro.
       const mcc = [];
       for (let k = 0; k < 1024; k++) {
-        const name = `c.${r.region.rx * 32 + (k & 31)}.${r.region.rz * 32 + (k >> 5)}.mcc`, p = path.join(path.dirname(file), name);
-        if (fs.existsSync(p)) { fs.copyFileSync(p, path.join(dir, `${i}.${name}`)); mcc.push(name); }
+        const n = `c.${r.region.rx * 32 + (k & 31)}.${r.region.rz * 32 + (k >> 5)}.mcc`, f = path.join(path.dirname(file), n);
+        if (this.big(path.dirname(file)).has(n)) { fs.copyFileSync(f, path.join(dir, `${i}.${n}`)); mcc.push(n); }
       }
-      return { file: path.relative(this.world.root, file), existed, mcc };
-    });
-    fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify({ id, label: this.label, at: new Date().toISOString(), files }));
-    try { for (const [, r] of dirty) r.region.save(); } catch (e) { undo(this.world, this.undoDir); throw e; }
+      this.files.set(file, { file: path.relative(this.world.root, file), existed, mcc });
+    }
+    // Prima delle regioni: se qualcosa si interrompe a metà, si può comunque annullare.
+    fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify({ id: this.id, label: done ? this.label : `${this.label} (interrotto)`, at: new Date().toISOString(), files: [...this.files.values()] }));
+    for (const [, r] of dirty) r.region.save();
+    this.regions.clear();
+  }
+  /** I file .mcc di una cartella: elencati una volta sola. */
+  big(dir) {
+    this.mcc ??= new Map();
+    if (!this.mcc.has(dir)) { let n = []; try { n = fs.readdirSync(dir).filter((f) => f.endsWith('.mcc')); } catch { /* cartella nuova */ } this.mcc.set(dir, new Set(n)); }
+    return this.mcc.get(dir);
+  }
+  /** Da chiamare fra una regione e l'altra nei lavori lunghi. */
+  async pause() { if (this.regions.size > HELD) this.flush(false); await breathe(); }
+  commit() {
+    try { this.flush(); } catch (e) { this.rollback(); throw e; }
+    if (!this.id) return null;
     const all = undoList(this.undoDir);
     for (const old of all.slice(KEEP_UNDO)) fs.rmSync(path.join(this.undoDir, old.id), { recursive: true, force: true });
-    return id;
+    return this.id;
   }
+  /** Riporta il mondo a com'era, anche se una parte è già stata scritta. */
+  rollback() { this.regions.clear(); if (this.id && undoList(this.undoDir)[0]?.id === this.id) undo(this.world, this.undoDir); this.id = null; }
+  /** Esegue una modifica intera: o riesce tutta o non cambia niente. */
+  async run(fn) { let v; try { v = await fn(this); } catch (e) { this.rollback(); throw e; } this.commit(); return v; }
 }
 
 export function undoList(undoDir) {
@@ -65,7 +88,7 @@ export function undo(world, undoDir) {
   last.files.forEach((f, i) => {
     const file = path.join(world.root, f.file);
     if (!f.existed) { fs.rmSync(file, { force: true }); return; }
-    fs.copyFileSync(path.join(dir, `${i}.mca`), file);
+    fs.copyFileSync(path.join(dir, `${i}.mca`), file, fs.constants.COPYFILE_FICLONE);
     const now = new Date(); fs.utimesSync(file, now, now);
     for (const m of f.mcc) fs.copyFileSync(path.join(dir, `${i}.${m}`), path.join(path.dirname(file), m));
   });
@@ -75,34 +98,72 @@ export function undo(world, undoDir) {
 
 // --------------------------------------------------------------- chunk interi
 
-const rectSize = (r) => (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1);
+const key = (a) => a.rz * 1e7 + a.rx;
+/** Regioni che toccano il rettangolo: si parte dai file esistenti, così una selezione vastissima e quasi vuota non costa nulla. */
+const regionsIn = (world, dim, r, kind) => world.regions(dim, kind).filter((g) => g.rx >= r.x0 >> 5 && g.rx <= r.x1 >> 5 && g.rz >= r.z0 >> 5 && g.rz <= r.z1 >> 5).sort((a, b) => key(a) - key(b));
+/** Chunk di una regione dentro il rettangolo. */
+function* chunksIn(g, r) {
+  for (let z = Math.max(r.z0, g.rz * 32); z <= Math.min(r.z1, g.rz * 32 + 31); z++) for (let x = Math.max(r.x0, g.rx * 32); x <= Math.min(r.x1, g.rx * 32 + 31); x++) yield [x, z];
+}
+/** Byte dei file da leggere per copiare il rettangolo (al massimo): per controllare lo spazio prima di partire. */
+export const chunksSize = (world, dim, r) => regionsIn(world, dim, r).reduce((n, g) => n + g.size, 0);
 
-/** r = { x0, z0, x1, z1 } in chunk, estremi compresi. */
-export function copyChunks(world, dim, r) {
-  if (rectSize(r) > MAX_CHUNKS) throw new Error(`Selezione troppo grande: al massimo ${MAX_CHUNKS} chunk`);
-  const tx = new Transaction(world), chunks = [];
-  let dataVersion = 0;
-  for (let z = r.z0; z <= r.z1; z++) for (let x = r.x0; x <= r.x1; x++) {
-    const reg = tx.at(dim, x, z), slot = reg.slot(x, z);
-    if (!slot) continue;
-    const root = reg.chunk(x, z);
-    if (!get(root, 'sections')) throw new Error(`Chunk ${x},${z} in un formato precedente alla 1.18: apri prima il mondo con una versione recente`);
-    dataVersion = Math.max(dataVersion, num(root, 'DataVersion'));
-    const ent = tx.at(dim, x, z, 'entities').slot(x, z);
-    chunks.push({ dx: x - r.x0, dz: z - r.z0, slot, ent });
+/** I dati compressi dei chunk copiati: un blocco di byte per regione di origine, su file se c'è una cartella. */
+class Store {
+  constructor(dir) { this.dir = dir; this.n = 0; this.size = 0; this.parts = new Map(); if (dir) fs.mkdirSync(dir, { recursive: true }); }
+  add(list) {
+    const b = Buffer.concat(list); this.size += b.length;
+    if (this.dir) fs.writeFileSync(path.join(this.dir, `${this.n}.bin`), b); else this.parts.set(this.n, b);
+    return this.n++;
+  }
+  /** { part, at, len, compression, time } -> chunk come lo tiene Region. */
+  slot(s) {
+    let b = this.parts.get(s.part);
+    if (!b) { b = fs.readFileSync(path.join(this.dir, `${s.part}.bin`)); this.parts.set(s.part, b); if (this.parts.size > READ) this.parts.delete(this.parts.keys().next().value); }
+    return { compression: s.compression, time: s.time, data: b.subarray(s.at, s.at + s.len) };
+  }
+}
+
+/**
+ * r = { x0, z0, x1, z1 } in chunk, estremi compresi: quanti se ne vuole. dir: cartella dove tenere
+ * il ritaglio (senza, resta in memoria). tick(fatti, totale) in regioni.
+ */
+export async function copyChunks(world, dim, r, { dir = null, tick } = {}) {
+  const store = new Store(dir), chunks = [], regs = regionsIn(world, dim, r); let dataVersion = 0, done = 0;
+  for (const g of regs) {
+    const reg = new Region(world.regionFile(dim, g.rx, g.rz)), ents = new Region(world.regionFile(dim, g.rx, g.rz, 'entities')), data = []; let at = 0;
+    const keep = (s) => { if (!s) return null; data.push(s.data); at += s.data.length; return { part: store.n, at: at - s.data.length, len: s.data.length, compression: s.compression, time: s.time }; };
+    const here = [...chunksIn(g, r)].filter(([x, z]) => reg.has(x, z));
+    for (let i = 0; i < here.length; i += 64) {
+      const part = here.slice(i, i + 64), raw = await Promise.all(part.map(([x, z]) => inflateSlot(reg.slot(x, z))));
+      part.forEach(([x, z], k) => {
+        const q = quickChunk(raw[k]);
+        if (!q.sections) throw new Error(`Chunk ${x},${z} in un formato precedente alla 1.18: apri prima il mondo con una versione recente`);
+        dataVersion = Math.max(dataVersion, q.dataVersion);
+        chunks.push({ dx: x - r.x0, dz: z - r.z0, slot: keep(reg.slot(x, z)), ent: keep(ents.slot(x, z)) });
+      });
+    }
+    if (data.length) store.add(data);
+    tick?.(++done, regs.length); await breathe();
   }
   if (!chunks.length) throw new Error('Nella selezione non ci sono chunk generati');
-  return { kind: 'chunks', w: r.x1 - r.x0 + 1, l: r.z1 - r.z0 + 1, chunks, dataVersion, dim, origin: [r.x0, r.z0] };
+  return { kind: 'chunks', w: r.x1 - r.x0 + 1, l: r.z1 - r.z0 + 1, chunks, store, dataVersion, dim, origin: [r.x0, r.z0] };
 }
 
 /** Toglie i chunk: il gioco li rigenera dal seme alla prossima visita. */
-export function deleteChunks(tx, dim, r) {
-  if (rectSize(r) > MAX_CHUNKS) throw new Error(`Selezione troppo grande: al massimo ${MAX_CHUNKS} chunk`);
+export async function deleteChunks(tx, dim, r, tick) {
   let n = 0;
-  for (let z = r.z0; z <= r.z1; z++) for (let x = r.x0; x <= r.x1; x++) for (const kind of ['region', 'entities', 'poi']) {
-    if (!tx.at(dim, x, z, kind).has(x, z)) continue;
-    tx.touch(dim, x, z, kind).remove(x, z);
-    if (kind === 'region') n++;
+  for (const kind of ['region', 'entities', 'poi']) {
+    const regs = regionsIn(tx.world, dim, r, kind); let done = 0;
+    for (const g of regs) {
+      for (const [x, z] of chunksIn(g, r)) {
+        if (!tx.at(dim, x, z, kind).has(x, z)) continue;
+        tx.touch(dim, x, z, kind).remove(x, z);
+        if (kind === 'region') n++;
+      }
+      if (kind === 'region') tick?.(++done, regs.length);
+      await tx.pause();
+    }
   }
   return n;
 }
@@ -132,20 +193,25 @@ function moveEntity(e, dx, dz) {
   for (const q of val(e, 'Passengers', [])) moveEntity(q, dx, dz);
 }
 
-export function pasteChunks(tx, dim, clip, cx, cz) {
-  const helper = (slot) => { const r = new Region(''); r.setSlot(0, 0, slot); return r.chunk(0, 0); };
-  for (const c of clip.chunks) {
-    const x = cx + c.dx, z = cz + c.dz;
-    const root = helper(c.slot);
-    moveChunk(root, x, z);
-    tx.touch(dim, x, z).setChunk(x, z, root);
-    if (tx.at(dim, x, z, 'poi').has(x, z)) tx.touch(dim, x, z, 'poi').remove(x, z); // ricostruiti dal gioco
-    if (c.ent) {
-      const e = helper(c.ent), pos = val(e, 'Position');
-      for (const t of val(e, 'Entities', [])) moveEntity(t, (x - pos[0]) * 16, (z - pos[1]) * 16);
-      e.v.Position = { t: TAG.IntArray, v: Int32Array.from([x, z]) };
-      tx.touch(dim, x, z, 'entities').setChunk(x, z, e);
-    } else if (tx.at(dim, x, z, 'entities').has(x, z)) tx.touch(dim, x, z, 'entities').remove(x, z);
+export async function pasteChunks(tx, dim, clip, cx, cz, tick) {
+  // Per regione di destinazione: ogni file si legge e si riscrive una volta sola.
+  const by = new Map(); let done = 0;
+  for (const c of clip.chunks) { const g = { rx: (cx + c.dx) >> 5, rz: (cz + c.dz) >> 5 }, k = key(g); if (!by.has(k)) by.set(k, []); by.get(k).push(c); }
+  for (const k of [...by.keys()].sort((a, b) => a - b)) {
+    const list = by.get(k);
+    for (let i = 0; i < list.length; i += 64) await Promise.all(list.slice(i, i + 64).map(async (c) => {
+      const x = cx + c.dx, z = cz + c.dz, root = readRaw(await inflateSlot(clip.store.slot(c.slot))).tag;
+      moveChunk(root, x, z);
+      await tx.touch(dim, x, z).setChunkAsync(x, z, root);
+      if (tx.at(dim, x, z, 'poi').has(x, z)) tx.touch(dim, x, z, 'poi').remove(x, z); // ricostruiti dal gioco
+      if (c.ent) {
+        const e = readRaw(await inflateSlot(clip.store.slot(c.ent))).tag, pos = val(e, 'Position');
+        for (const t of val(e, 'Entities', [])) moveEntity(t, (x - pos[0]) * 16, (z - pos[1]) * 16);
+        e.v.Position = { t: TAG.IntArray, v: Int32Array.from([x, z]) };
+        await tx.touch(dim, x, z, 'entities').setChunkAsync(x, z, e);
+      } else if (tx.at(dim, x, z, 'entities').has(x, z)) tx.touch(dim, x, z, 'entities').remove(x, z);
+    }));
+    tick?.(++done, by.size); await tx.pause();
   }
   return { chunks: clip.chunks.length };
 }

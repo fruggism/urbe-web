@@ -27,9 +27,9 @@ export function toast(text, action, fn) {
   t.classList.add('on'); clearTimeout(timer); timer = setTimeout(() => t.classList.remove('on'), action ? 9000 : 5000);
 }
 /** Avvia un lavoro lungo e ne aspetta il risultato. */
-export async function job(path, body) {
-  const { job: id } = await api(path, body);
-  for (;;) { await new Promise((y) => setTimeout(y, 400)); const r = await api(`job?id=${id}`); if (!r.wait) return r; }
+export async function job(path, body, tick) {
+  const first = await api(path, body), id = first.job; if (!id) return first; // senza server il risultato è già qui
+  for (let ms = 30; ; ms = Math.min(400, ms * 1.5)) { await new Promise((y) => setTimeout(y, ms)); const r = await api(`job?id=${id}`); if (!r.wait) return r; if (r.note) tick?.(r.note); }
 }
 /** Icona bianca su tessera colorata. */
 export const badge = (i, color, big = '') => `<span class="badge ${big}" style="--c:${color}">${icon(i)}</span>`;

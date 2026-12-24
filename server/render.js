@@ -1,7 +1,8 @@
 import { Buffer } from '../node/buffer.js';
 /* Regione -> immagine vista dall'alto (512×512, un pixel per blocco) e quote. */
 import zlib from '../node/zlib.js';
-import { surface, NO_DATA, isWaterLike, entryProps } from './chunk.js';
+import { quickChunk, surfaceOf, NO_DATA, isWaterLike, entryProps } from './chunk.js';
+import { inflateSlot } from './region.js';
 import { colorFor } from './colors.js';
 
 // ---- PNG (RGBA, 8 bit) ----
@@ -19,7 +20,7 @@ export function encodePng(rgba, w, h) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', zlib.deflateSync(raw, { level: 5 })), pngChunk('IEND', Buffer.alloc(0))]);
+    pngChunk('IDAT', zlib.deflateSync(raw, { level: 2 })), pngChunk('IEND', Buffer.alloc(0))]);
 }
 
 export function shrink(rgba, size, factor) {
@@ -38,42 +39,86 @@ export function shrink(rgba, size, factor) {
   return out;
 }
 
-/** assets: se presente, produce anche `real`, con i colori medi delle texture (serve al 3D). */
-export function renderRegion(region, mode, assets) {
-  const S = 512;
-  const rgba = new Uint8Array(S * S * 4), real = assets && new Uint8Array(S * S * 4);
-  const heights = new Int16Array(S * S).fill(NO_DATA);
-  const depth = new Uint8Array(S * S);
-  let errors = 0;
-  for (let i = 0; i < 1024; i++) {
-    if (!region.slots[i]) continue;
-    const cx = i & 31, cz = i >> 5;
-    let s;
-    try { s = surface(region.chunk(cx, cz), { mode }); } catch { errors++; continue; }
+const S = 512;
+
+/** Il disegno di una regione, un chunk alla volta: add(posizione 0-1023, NBT decompresso), poi finish(). */
+class Sheet {
+  /** assets: se presente, produce anche `real`, con i colori medi delle texture (serve al 3D). */
+  constructor(mode, assets) {
+    this.mode = mode; this.assets = assets; this.errors = 0;
+    this.rgba = new Uint8Array(S * S * 4); this.real = assets && new Uint8Array(S * S * 4);
+    this.heights = new Int16Array(S * S).fill(NO_DATA); this.depth = new Uint8Array(S * S);
+  }
+  add(i, raw) {
+    let s; try { s = surfaceOf(quickChunk(raw()).sections || [], { mode: this.mode }); } catch { this.errors++; return; }
+    const { rgba, real, heights, depth, assets } = this, known = new Map(); // un colore per stato di blocco e bioma, non per colonna
     for (let c = 0; c < 256; c++) {
-      if (s.top[c] === NO_DATA) continue;
-      const p = (cz * 16 + (c >> 4)) * S + cx * 16 + (c & 15);
-      heights[p] = s.top[c];
-      const water = isWaterLike(s.block[c]);
-      const col = colorFor(water ? 'minecraft:water' : s.block[c], s.biome[c]);
-      if (water) depth[p] = Math.min(255, Math.max(1, s.top[c] - s.floor[c]));
-      rgba[p * 4] = col[0]; rgba[p * 4 + 1] = col[1]; rgba[p * 4 + 2] = col[2]; rgba[p * 4 + 3] = 255;
-      if (real) { const t = assets.average(water ? 'minecraft:water' : s.block[c], s.entry[c] ? entryProps(s.entry[c]) : {}, s.biome[c]); real[p * 4] = t[0]; real[p * 4 + 1] = t[1]; real[p * 4 + 2] = t[2]; real[p * 4 + 3] = 255; }
+      const y = s.top[c]; if (y === NO_DATA) continue;
+      const p = ((i >> 5) * 16 + (c >> 4)) * S + (i & 31) * 16 + (c & 15), e = s.entry[c], b = s.biome[c];
+      let by = known.get(e); if (!by) known.set(e, by = new Map());
+      let k = by.get(b);
+      if (!k) {
+        const water = isWaterLike(s.block[c]), name = water ? 'minecraft:water' : s.block[c];
+        by.set(b, k = { water, col: colorFor(name, b), t: real && assets.average(name, e ? entryProps(e) : {}, b) });
+      }
+      heights[p] = y; if (k.water) depth[p] = Math.min(255, Math.max(1, y - s.floor[c]));
+      const o = p * 4, { col, t } = k;
+      rgba[o] = col[0]; rgba[o + 1] = col[1]; rgba[o + 2] = col[2]; rgba[o + 3] = 255;
+      if (real) { real[o] = t[0]; real[o + 1] = t[1]; real[o + 2] = t[2]; real[o + 3] = 255; }
     }
   }
-  // Ombreggiatura: pendenza verso nord-ovest; nell'acqua conta la profondità.
-  for (let z = 0; z < S; z++) for (let x = 0; x < S; x++) {
-    const p = z * S + x;
-    if (!rgba[p * 4 + 3]) continue;
-    let k;
-    if (depth[p]) k = 1.08 - Math.min(0.5, depth[p] * 0.022);
-    else {
-      const at = (q) => (heights[q] === NO_DATA ? heights[p] : heights[q]);
-      const n = z ? heights[p] - at(p - S) : (at(p + S) - heights[p]);
-      const w = x ? heights[p] - at(p - 1) : (at(p + 1) - heights[p]);
-      k = 0.95 + Math.max(-0.28, Math.min(0.22, (n * 2 + w) * 0.05));
+  finish() {
+    const { rgba, real, heights, depth, errors } = this;
+    // Ombreggiatura: pendenza verso nord-ovest; nell'acqua conta la profondità.
+    for (let z = 0; z < S; z++) for (let x = 0; x < S; x++) {
+      const p = z * S + x;
+      if (!rgba[p * 4 + 3]) continue;
+      let k;
+      if (depth[p]) k = 1.08 - Math.min(0.5, depth[p] * 0.022);
+      else {
+        const at = (q) => (heights[q] === NO_DATA ? heights[p] : heights[q]);
+        const n = z ? heights[p] - at(p - S) : (at(p + S) - heights[p]);
+        const w = x ? heights[p] - at(p - 1) : (at(p + 1) - heights[p]);
+        k = 0.95 + Math.max(-0.28, Math.min(0.22, (n * 2 + w) * 0.05));
+      }
+      for (let c = 0; c < 3; c++) { rgba[p * 4 + c] = Math.min(255, rgba[p * 4 + c] * k); if (real) real[p * 4 + c] = Math.min(255, real[p * 4 + c] * k); }
     }
-    for (let c = 0; c < 3; c++) { rgba[p * 4 + c] = Math.min(255, rgba[p * 4 + c] * k); if (real) real[p * 4 + c] = Math.min(255, real[p * 4 + c] * k); }
+    return { rgba, real, heights, errors };
   }
-  return { rgba, real, heights, errors };
 }
+
+export function renderRegion(region, mode, assets) {
+  const sheet = new Sheet(mode, assets);
+  for (let i = 0; i < 1024; i++) if (region.slots[i]) sheet.add(i, () => region.rawChunk(i & 31, i >> 5));
+  return sheet.finish();
+}
+/** Come renderRegion, con la decompressione nativa del browser (che è solo asincrona). */
+export async function renderRegionAsync(region, mode, assets) {
+  const sheet = new Sheet(mode, assets), todo = []; for (let i = 0; i < 1024; i++) if (region.slots[i]) todo.push(i);
+  for (let n = 0; n < todo.length; n += 16) {
+    const part = todo.slice(n, n + 16), raw = await Promise.allSettled(part.map((i) => inflateSlot(region.slots[i])));
+    part.forEach((i, k) => sheet.add(i, () => { if (raw[k].reason) throw raw[k].reason; return raw[k].value; }));
+  }
+  return sheet.finish();
+}
+
+/**
+ * Anteprima 32×32 (un pixel per chunk) da un assaggio di sampleRegion: il contorno è esatto, i
+ * colori sono quelli dei pochi chunk letti. Serve a mostrare subito tutto il mondo.
+ */
+export async function previewRegion({ present, picks }, mode, step) {
+  const col = new Map(), out = new Uint8Array(32 * 32 * 4), raw = await Promise.allSettled(picks.map((p) => inflateSlot(p.slot)));
+  picks.forEach(({ i }, k) => {
+    let s; try { s = surfaceOf(quickChunk(raw[k].value).sections || [], { mode }); } catch { return; }
+    const sum = [0, 0, 0]; let n = 0;
+    for (let c = 0; c < 256; c += 5) if (s.top[c] !== NO_DATA) {
+      const water = isWaterLike(s.block[c]), q = colorFor(water ? 'minecraft:water' : s.block[c], s.biome[c]), m = water ? 1.08 - Math.min(0.5, (s.top[c] - s.floor[c]) * 0.022) : 0.95;
+      for (let j = 0; j < 3; j++) sum[j] += q[j] * m; n++;
+    }
+    if (n) col.set(cell(i, step), sum.map((v) => Math.min(255, v / n)));
+  });
+  const any = col.values().next().value;
+  for (let i = 0; i < 1024 && any; i++) if (present[i]) { out.set(col.get(cell(i, step)) || any, i * 4); out[i * 4 + 3] = 255; }
+  return out;
+}
+const cell = (i, step) => Math.floor((i >> 5) / step) * 32 + Math.floor((i & 31) / step);

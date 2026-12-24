@@ -11,7 +11,7 @@
  * stringa semplice, oppure { id, properties } se lo stato ha proprietà.
  */
 
-import { TAG, get, val, num, compound, string, list, longArray } from './nbt.js';
+import { TAG, Reader, get, val, num, compound, string, list, longArray } from './nbt.js';
 
 export const AIR = new Set(['minecraft:air', 'minecraft:cave_air', 'minecraft:void_air']);
 export const INVISIBLE = new Set([...AIR, 'minecraft:barrier', 'minecraft:light', 'minecraft:structure_void']);
@@ -224,49 +224,91 @@ export function emptySection(y, style, biome = 'minecraft:plains') {
 
 export const NO_DATA = -32768;
 
+/** Come unpack, ma direttamente dai byte del file (long in ordine inverso rispetto alla memoria). */
+function unpackRaw(r, at, longs, bits, count) {
+  const out = new Uint16Array(count), dv = r.dv, per = Math.floor(64 / bits), mask = (1 << bits) - 1;
+  for (let l = 0, i = 0; l < longs && i < count; l++) {
+    const hi = dv.getInt32(at + l * 8), lo = dv.getInt32(at + l * 8 + 4);
+    for (let k = 0, o = 0; k < per && i < count; k++, i++, o += bits) {
+      out[i] = (o >= 32 ? hi >>> (o - 32) : o + bits <= 32 ? lo >>> o : (lo >>> o) | (hi << (32 - o))) & mask;
+    }
+  }
+  return out;
+}
+
+/** Una sezione di cui si conosce solo la posizione nel file: palette e blocchi si leggono se servono. */
+class LazySection {
+  constructor(r) { this.r = r; this.y = 0; this.pal = null; this.data = null; this.bpal = null; this.bdata = null; }
+  list(p) { this.r.o = p.at; return this.r.payload(TAG.List).v; }
+  get palette() { return (this._p ??= this.list(this.pal)); }
+  get names() { return (this._n ??= this.palette.map(entryName)); }
+  get blocks() { return (this._b ??= this.pal.n > 1 && this.data ? unpackRaw(this.r, this.data.at, this.data.n, blockBits(this.pal.n), 4096) : false) || null; }
+  get biomeNames() { return (this._m ??= this.bpal ? this.list(this.bpal).map((e) => unwrap(e).v) : []); }
+  get biomes() { return (this._i ??= this.bpal?.n > 1 && this.bdata ? unpackRaw(this.r, this.bdata.at, this.bdata.n, biomeBits(this.bpal.n), 64) : false) || null; }
+}
+
+/**
+ * Lettura veloce di un chunk per la mappa e per i controlli: scorre l'NBT decompresso senza
+ * costruirlo. sections è null nei formati precedenti alla 1.18, altrimenti va dall'alto in basso.
+ */
+export function quickChunk(raw) {
+  const r = new Reader(raw), out = { dataVersion: 0, sections: null };
+  if (r.u8() !== TAG.Compound) return out;
+  r.str();
+  const spot = (t) => { // posizione e lunghezza di una lista o di un array di long
+    const at = r.o, n = r.dv.getInt32(at + (t === TAG.List ? 1 : 0)); r.skip(t); return t === TAG.List ? { at, n } : { at: at + 4, n };
+  };
+  const box = (s, pal, data) => () => r.each((k, t) => { if (k === 'palette' && t === TAG.List) s[pal] = spot(t); else if (k === 'data' && t === TAG.LongArray) s[data] = spot(t); else return false; return true; });
+  r.each((k, t) => {
+    if (k === 'DataVersion' && t === TAG.Int) { out.dataVersion = r.payload(t).v; return true; }
+    if (k !== 'sections' || t !== TAG.List) return false;
+    out.sections = []; const et = r.u8(), n = r.dv.getInt32(r.o); r.o += 4;
+    if (et !== TAG.Compound) { for (let i = 0; i < n; i++) r.skip(et); return true; }
+    for (let i = 0; i < n; i++) {
+      const s = new LazySection(r), blocks = box(s, 'pal', 'data'), biomes = box(s, 'bpal', 'bdata');
+      r.each((q, u) => { if (q === 'Y') s.y = Number(r.payload(u).v); else if (q === 'block_states' && u === TAG.Compound) blocks(); else if (q === 'biomes' && u === TAG.Compound) biomes(); else return false; return true; });
+      if (s.pal?.n > 0) out.sections.push(s);
+    }
+    return true;
+  });
+  out.sections?.sort((a, b) => b.y - a.y);
+  return out;
+}
+
 /**
  * Per ognuna delle 256 colonne: blocco in superficie, sua Y, Y del fondo
  * (sotto l'acqua) e bioma. mode 'ceiling' guarda sotto un tetto (Nether).
  */
-export function surface(root, { mode = 'sky', maxY = Infinity } = {}) {
-  const secs = sectionsOf(root, { biomes: true });
-  const top = new Int16Array(256).fill(NO_DATA);
-  const floor = new Int16Array(256).fill(NO_DATA);
-  const block = new Array(256);
-  const biome = new Array(256), entry = new Array(256);
-  if (!secs.length) return { top, floor, block, biome, entry };
-  for (let z = 0; z < 16; z++) {
-    for (let x = 0; x < 16; x++) {
-      const col = z * 16 + x;
-      let phase = mode === 'ceiling' ? 0 : 2; // 0 sopra il tetto, 1 dentro, 2 sotto
-      let found = -1;
-      scan: for (const sec of secs) {
-        const base = sec.y * 16;
-        if (base > maxY) continue;
-        if (!sec.blocks && INVISIBLE.has(sec.names[0])) { if (phase === 1) phase = 2; continue; }
-        for (let ly = 15; ly >= 0; ly--) {
-          const y = base + ly;
-          if (y > maxY) continue;
-          const name = sec.names[blockAt(sec, x, ly, z)];
-          if (phase < 2) {
-            const solid = !INVISIBLE.has(name);
-            if (phase === 0 && solid) phase = 1;
-            else if (phase === 1 && !solid) phase = 2;
-            continue;
-          }
-          if (INVISIBLE.has(name)) continue;
-          if (found === -1) {
-            top[col] = y; block[col] = name; entry[col] = sec.palette[blockAt(sec, x, ly, z)]; biome[col] = biomeAt(sec, x, ly, z);
-            found = y;
-            if (!isWaterLike(name)) { floor[col] = y; break scan; }
-            continue;
-          }
-          if (!isWaterLike(name)) { floor[col] = y; break scan; }
-        }
+export const surface = (root, opts) => surfaceOf(sectionsOf(root, { biomes: true }), opts);
+
+/**
+ * Lo stesso, da sezioni già pronte (sectionsOf o quickChunk). Scende una sezione alla volta e si
+ * ferma quando tutte le colonne sono risolte: del sottosuolo non si legge niente (come MinedMap).
+ */
+export function surfaceOf(secs, { mode = 'sky', maxY = Infinity } = {}) {
+  const top = new Int16Array(256).fill(NO_DATA), floor = new Int16Array(256).fill(NO_DATA);
+  const block = new Array(256), biome = new Array(256), entry = new Array(256);
+  const phase = new Uint8Array(256).fill(mode === 'ceiling' ? 0 : 2); // 0 sopra il tetto, 1 dentro, 2 sotto, 3 finita
+  let left = 256;
+  for (const sec of secs) {
+    if (!left) break;
+    const base = sec.y * 16; if (base > maxY) continue;
+    const names = sec.names, blocks = sec.blocks, from = Math.min(15, maxY - base);
+    if (!blocks && INVISIBLE.has(names[0])) { for (let c = 0; c < 256; c++) if (phase[c] === 1) phase[c] = 2; continue; }
+    const kind = names.map((n) => (INVISIBLE.has(n) ? 0 : isWaterLike(n) ? 1 : 2));
+    for (let c = 0; c < 256; c++) {
+      let ph = phase[c]; if (ph === 3) continue;
+      for (let ly = from; ly >= 0; ly--) {
+        const p = blocks ? blocks[(ly << 8) | c] : 0, k = kind[p];
+        if (ph < 2) { if (ph === 0 ? k : !k) ph++; continue; }
+        if (!k) continue;
+        if (top[c] === NO_DATA) { top[c] = base + ly; block[c] = names[p]; entry[c] = sec.palette[p]; biome[c] = biomeAt(sec, c & 15, ly, c >> 4); }
+        if (k === 2) { floor[c] = base + ly; ph = 3; left--; break; }
       }
-      if (found !== -1 && floor[col] === NO_DATA) floor[col] = top[col];
+      phase[c] = ph;
     }
   }
+  for (let c = 0; c < 256; c++) if (floor[c] === NO_DATA) floor[c] = top[c];
   return { top, floor, block, biome, entry };
 }
 

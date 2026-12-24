@@ -24,7 +24,8 @@ export const entry = (p) => { const n = node(p); return n && !(n instanceof Map)
 export function files(p, base = '', out = []) { for (const [k, n] of need(p)) if (n instanceof Map) files(`${p}/${k}`, `${base}${k}/`, out); else out.push([base + k, n]); return out; }
 
 export const existsSync = (p) => !!node(p), statSync = (p) => stat(need(p)), lstatSync = statSync;
-export function readFileSync(p) { const n = need(p); if (n instanceof Map) throw new Error(`È una cartella: ${p}`); const b = new Uint8Array(bytesOf(n.blob)); return Buffer.over(n.z ? inflateSync(b, { out: new Uint8Array(n.size) }) : b); }
+export function readFileSync(p) { const n = need(p); if (n instanceof Map) throw new Error(`È una cartella: ${p}`); return readFile(n); }
+function readFile(n) { const b = new Uint8Array(bytesOf(n.blob)); return Buffer.over(n.z ? inflateSync(b, { out: new Uint8Array(n.size) }) : b); }
 export function writeFileSync(p, data) { const b = new Blob([data]); put(path.resolve(p), { blob: b, size: b.size, mtimeMs: now() }); }
 export const mkdirSync = (p) => { make(p); };
 export function readdirSync(p, o) { const n = need(p); if (!(n instanceof Map)) throw new Error(`Non è una cartella: ${p}`); if (o?.recursive) return files(p).map(([f]) => f); return o?.withFileTypes ? [...n].map(([name, c]) => ({ name, ...stat(c), isSymbolicLink: () => false })) : [...n.keys()]; }
@@ -34,6 +35,6 @@ export function renameSync(a, b) { const n = need(a); rmSync(a); put(path.resolv
 export function copyFileSync(a, b) { put(path.resolve(b), { ...need(a), mtimeMs: now() }); }
 export function utimesSync(p) { need(p).mtimeMs = now(); }
 export const openSync = (p) => need(p), fstatSync = (n) => stat(n), closeSync = () => {};
-export function readSync(n, b, o, len, pos) { const u = new Uint8Array(bytesOf(n.blob.slice(pos, pos + len))); b.set(u, o); return u.length; }
+export function readSync(n, b, o, len, pos) { const u = n.z ? readFile(n).subarray(pos, pos + len) : new Uint8Array(bytesOf(n.blob.slice(pos, pos + len))); b.set(u, o); return u.length; }
 export const constants = { COPYFILE_FICLONE: 0 };
 export default { existsSync, statSync, lstatSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, unlinkSync, renameSync, copyFileSync, utimesSync, openSync, fstatSync, closeSync, readSync, constants };

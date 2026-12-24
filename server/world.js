@@ -22,8 +22,10 @@ const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { retu
 export class World {
   constructor(root) {
     this.root = root;
-    this.info = this.readInfo();
   }
+
+  /** Nome, versione e nascita: letti solo se servono (non per ogni riquadro della mappa). */
+  get info() { return (this._info ??= this.readInfo()); }
 
   readInfo() {
     let data = null;
@@ -60,14 +62,14 @@ export class World {
   regionFile(dim, rx, rz, kind = 'region') { return path.join(this.dir(dim, kind), `r.${rx}.${rz}.mca`); }
 
   /** Regioni presenti: [{ rx, rz, size, mtime }]. */
-  regions(dim) {
-    let names = [];
-    try { names = fs.readdirSync(this.dir(dim)); } catch { return []; }
+  regions(dim, kind = 'region') {
+    const dir = this.dir(dim, kind); let names = [];
+    try { names = fs.readdirSync(dir); } catch { return []; }
     const out = [];
     for (const n of names) {
       const m = /^r\.(-?\d+)\.(-?\d+)\.mca$/.exec(n);
       if (!m) continue;
-      const st = fs.statSync(path.join(this.dir(dim), n));
+      const st = fs.statSync(path.join(dir, n));
       if (st.size < 8192) continue;
       out.push({ rx: Number(m[1]), rz: Number(m[2]), size: st.size, mtime: st.mtimeMs });
     }
@@ -75,8 +77,11 @@ export class World {
   }
 
   dimensions() {
-    return DIMENSIONS.map((d) => ({ id: d.id, label: d.label, regions: this.regions(d.id).length }))
-      .filter((d) => d.regions > 0);
+    // Basta un file buono: con migliaia di regioni, misurarli tutti rallenterebbe l'elenco dei mondi.
+    return DIMENSIONS.flatMap((d) => {
+      const dir = this.dir(d.id); let names = []; try { names = fs.readdirSync(dir).filter((n) => /^r\.-?\d+\.-?\d+\.mca$/.test(n)); } catch { /* manca */ }
+      return names.some((n) => fs.statSync(path.join(dir, n)).size >= 8192) ? [{ id: d.id, label: d.label, regions: names.length }] : [];
+    });
   }
 }
 
